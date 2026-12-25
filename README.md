@@ -1,0 +1,241 @@
+# Odoo Terminal
+
+**Old-school ERP.** Use Odoo 18, 19 or 20 Community from a Linux terminal, the way ERP systems used to work:
+pull-down menus, function keys, option codes in front of the lines and a green screen.
+
+![Login screen](docs/login.png)
+
+- [What it does](#what-it-does)
+- [Installation](#installation)
+- [Connecting to Odoo](#connecting-to-odoo)
+- [Working with it](#working-with-it)
+- [Settings](#settings)
+- [What only the browser can do](#what-only-the-browser-can-do)
+- [Problems](#problems)
+- [Development](#development)
+- [Author and licence](#author-and-licence)
+
+## What it does
+
+The program talks to the same endpoints as Odoo's web client. Menus, screens, fields, buttons, required fields,
+access rights and calculations therefore come from your own Odoo, including those of custom modules. Nothing has to
+be installed on the server.
+
+- **All menus of your Odoo**: sales, purchase, inventory, invoicing, CRM, project, contacts, settings and so on
+- **Lists** with searching, filters, favourites, grouping, totals, sorting and choice of columns
+- **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field
+- **A calendar** drawn as a month or week, **pivot tables** and **charts** (bars, columns, lines, pie), all in text
+- **Messages, notes, activities, attachments and chat**
+- **Reports**: a print preview as text, from where the PDF can be saved or printed
+- **Export and import** of CSV files
+- **Several companies** and **two-factor authentication**
+- **English, Dutch, German and French**
+- Runs locally, over SSH, in `tmux` and on the Linux console, from 40x12 characters (80x24 or larger is comfortable)
+
+![Main menu with pull-down menus](docs/menu.png)
+
+![Sales order](docs/order.png)
+
+## Installation
+
+You need Linux with Python 3.11 or newer. No other Python packages are required.
+
+Run it from this folder:
+
+```bash
+python3 -m odooterm
+```
+
+Or install it, so that `odoo-term` works everywhere:
+
+```bash
+uv tool install .        # or: pipx install .
+odoo-term
+```
+
+Optional: `pdftotext` (package `poppler-utils`) for the print preview of PDFs, and `lp` (CUPS) to print.
+
+## Connecting to Odoo
+
+Fill in the login screen, or pass the details along:
+
+```bash
+odoo-term --url https://erp.example.com --user jane
+```
+
+- **Address:** may be copied from the browser (`https://erp.example.com/odoo/sales`). Redirects from http to https
+  and to or from `www` are followed.
+- **Http and port numbers:** `http://192.168.1.10:8069` works. Without `http://` or `https://` in front, an address
+  with a port is taken as http (https if the port ends in 443) and an address without a port as https.
+- **Database:** leave it empty if you do not know the name. The server chooses it, as it does in the browser. Only a
+  server with several databases asks for a name.
+- **Version:** Odoo 18, 19 and 20 work. The program finds out the version by itself and refuses any other version.
+- **Account:** log in with a user name and password. Two-factor authentication with an app works. Logging in with
+  only Google, Microsoft or a passkey does not: set a password in Odoo first. Portal accounts have no access.
+- **Private certificate:** `SSL_CERT_FILE=/path/to/ca.pem odoo-term ...`
+
+What you save, confirm or post is real, just like in the browser. Try it on a test copy first.
+
+### Over SSH
+
+Install the program on the server and start it there, or run it on your own computer with `--url`. On a server
+without a desktop you can save a file or read it as text; "open in a program" is not offered there.
+
+## Working with it
+
+### Keys
+
+| Key | Meaning |
+|---|---|
+| `F1` | Help for this screen |
+| `F2` | Save; in a dialog: the main button |
+| `F3` | Unfold the menu, on any screen; `F3` again: to the main menu |
+| `F4` | Look up, list of choices or calendar |
+| `F5` | Refresh |
+| `F6` | New record, or a new line (`Ins`: section or note, `Ctrl+N`: always a new record) |
+| `F7` / `F8` | List: search / group. Form: previous / next |
+| `F9` | All buttons, reports and actions |
+| `F10` | Messages, notes, activities and attachments |
+| `F11` | Other view: list, pivot, graph, calendar |
+| `F12` or `Esc` | One step back |
+| `Ctrl+G` | Straight to a menu: type a few words |
+| `Ctrl+O` | Open the linked record or the line details |
+| `Ctrl+E` | Export the list to CSV |
+| `Ctrl+Q` | Log out, back to the login screen; there: quit |
+
+The bottom lines of the screen always show the keys that work there.
+
+If the terminal window keeps a function key to itself, use the Ctrl key instead: `Ctrl+S`=F2, `Ctrl+R`=F5,
+`Ctrl+F`=F7, `Ctrl+B`=F8, `Ctrl+A`=F9, `Ctrl+T`=F10, `Ctrl+W`=F11. Fedora's terminal (Ptyxis) keeps F10 and F11.
+`Alt+1` to `Alt+0` (F1-F10), `Alt+-` (F11) and `Alt+=` (F12) work too, except where the terminal uses them for tabs,
+as Ptyxis does with `Alt+digit`.
+
+### Menus
+
+`←` `→` choose a menu on the bar, `↓` or Enter unfolds it and `→` opens a submenu (`►`). Numbers are faster: `6.1.1`
+and Enter chooses menu 6, submenu 1, line 1. Or type a word to search all menus.
+
+### Lists
+
+Type a code in front of a line and press Enter: `2` edit, `3` copy, `4` delete, `5` view, `X` mark for an action with
+`F9`. After each code the cursor moves to the next line, so several lines can be handled at once.
+
+**Searching:** the search bar above the list shows the active filters. Press `/` or `F7` and type to search, or choose
+without typing from three columns, as in the browser: filters, groupings and favourites. `←` `→` go to another column,
+space marks one or more lines and Enter applies them.
+
+- Dates unfold (`▼`): tick one or more months, quarters and years, or type a range of your own
+- Group by one or more fields; dates by year, quarter, month, week or day. `F8` is a shortcut for grouping
+- Favourites are shared with the browser. Save the current search for yourself, as the first one to show, or for all
+  users; `Del` removes one. In a report a favourite also sets the rows, columns, figure and chart
+
+### Calendar and charts
+
+The calendar draws a month or a week (`W` switches) with a line per hour. Arrows move to a day or time, `Tab` jumps to
+the next event, Enter opens it and `F6` makes a new one at the cursor. `V` goes to today, `D` picks a date and `L`
+switches to a plain list per day. Like in the browser you see your own events and those of the colleagues you ticked;
+`P` changes that, for one colleague or for everyone.
+
+Reports open as a table or a chart; `G` switches between them and `T` picks bars, columns, a line or a pie. `F8` chooses
+the rows, `C` splits them up by a second field, `M` picks the figure, and Enter shows the records behind a value. The
+dashboards of Invoicing and Inventory show the chart of the current line below the list.
+
+### Input
+
+- **Dates** can be short: `t` (today), `+7` (in a week), `25` (the 25th), `2512` (25 December).
+- **Numbers** can be calculated: `700*0.95`.
+- **Space selects, Enter carries out:** the space bar ticks and unticks check boxes, filters, groupings and lines.
+- **Linked records**, such as a customer: type part of the name and press Enter, or press `F4`.
+
+### Several companies
+
+With access to more than one company, `F9` on the main menu > Switch company chooses the company you work in and the
+companies you also want to see. The top line shows the company, with `+1` if another one is included. After logging
+in you start in your default company.
+
+## Settings
+
+### Language
+
+The login screen is in English. After logging in everything follows the language of the Odoo user: English, Dutch,
+German or French. With any other language Odoo's own texts stay in that language and those of the program are in
+English. Change the language under System > My preferences in Odoo.
+
+### Colours
+
+Under System > Screen colour, or with `--color`: `green`, `amber`, `white`, `ibm` (IBM 5250) or `mono`
+(the colours of your terminal).
+
+### Command line
+
+| Option | Meaning |
+|---|---|
+| `odoo-term NAME` | Use a saved login |
+| `--url`, `--db`, `--user` | Server, database and user |
+| `--action` | Open an action right away, for example `sale.action_orders` |
+| `--color` | Colour scheme |
+| `--config` | Another configuration file |
+| `--version`, `--help` | Version, and all options |
+
+The environment variables `ODOO_URL`, `ODOO_DB`, `ODOO_USER` and `ODOO_PASSWORD` work too.
+
+### Configuration file
+
+Logins are remembered in `~/.config/odooterm/config.ini`; passwords never are. The section name is the `NAME` to
+start with, and can be changed:
+
+```ini
+[screen]
+theme = green
+last = work
+
+[profile work]
+url = https://erp.example.com
+database = production
+user = jane
+```
+
+## What only the browser can do
+
+- Spreadsheet dashboards, web pages and previews, and setting up chat notifications and audio/video. These are
+  left out; a button that still leads to one says so on the status line.
+- Viewing images, and formatting in texts: a formatted text that you change here becomes plain text.
+- Changing the definition of "Properties".
+- Kanban boards are shown as a list; change the stage with Enter on the status line.
+
+## Problems
+
+| Problem | Solution |
+|---|---|
+| F10 or F11 does something else | The terminal window uses the key itself; use `Ctrl+T` or `Ctrl+W` |
+| "Window too small" | At least 40x12 characters are needed |
+| Lines or arrows look wrong | Use a UTF-8 locale, for example `LANG=C.UTF-8 odoo-term` |
+| Certificate is not trusted | Point `SSL_CERT_FILE` to the certificate of your organisation |
+| The program reports an error of its own | Details are in `~/.local/state/odooterm/errors.log`; what you typed is kept |
+
+## Development
+
+```bash
+sh dev/testdata.sh                                              # Odoo 19 with test data on 127.0.0.1:8919 (Docker)
+uv run --no-project --with pytest python -m pytest              # tests; without a server only the standalone part
+python3 tests/crawl.py http://127.0.0.1:8919 demo admin admin   # opens every menu and reports what goes wrong
+```
+
+Set `ODOO_TEST_URL` and `ODOO_TEST_DB` to run the tests on another server, such as Odoo 18 or 20; the login must be
+`admin`/`admin`. The tests create real data. Never run them against a production database.
+
+| File | Contents |
+|---|---|
+| `odooterm/rpc.py` | Connection, login and differences between Odoo versions |
+| `odooterm/arch.py` | From Odoo view definitions to fields, columns and buttons |
+| `odooterm/record.py` | Editing records and lines, the way the web client does |
+| `odooterm/expr.py` | Safe evaluation of the expressions in views and domains |
+| `odooterm/ui/` | The screens |
+| `odooterm/lang/` | Translations |
+
+**Adding a language:** copy `odooterm/lang/en.json` to for example `es.json` and translate the right-hand side. The
+Dutch texts on the left are the texts in the code. The tests check that nothing is missing.
+
+## Author and licence
+
+Mario Gielissen. Free to use under the [MIT licence](LICENSE). This is not a product of Odoo S.A.

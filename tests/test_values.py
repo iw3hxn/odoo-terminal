@@ -1,0 +1,63 @@
+import datetime as dt
+
+import pytest
+
+from odooterm.values import InputError, Locale, clip, display, html_to_text, leader, pad, text_to_html, width, wrap
+
+NL = Locale({"date_format": "%d-%m-%Y", "time_format": "%H:%M:%S", "decimal_point": ",", "thousands_sep": "."},
+            "Europe/Amsterdam", {1: {"symbol": "€", "position": "before", "digits": [69, 2]}})
+US = Locale({"date_format": "%m/%d/%Y", "time_format": "%H:%M:%S", "decimal_point": ".", "thousands_sep": ","}, "UTC")
+
+
+@pytest.mark.parametrize("text, value", [
+    ("1.234,56", 1234.56), ("12.5", 12.5), ("1.500", 1500), ("700*0,95", 665), ("-3", -3), ("", 0), ("(1+2)*3", 9)])
+def test_numbers(text, value):
+    assert NL.parse_number(text) == pytest.approx(value)
+
+
+@pytest.mark.parametrize("text", ["abc", "1,2,3", "1/0", "2**9", "5 euro"])
+def test_bad_numbers(text):
+    with pytest.raises(InputError):
+        NL.parse_number(text)
+
+
+def test_format():
+    assert NL.number(1234567.891) == "1.234.567,89"
+    assert NL.number(-0.001) == "0,00"
+    assert NL.money(12.5, 1) == "€ 12,50"
+    assert US.number(1234.5) == "1,234.50"
+
+
+def test_dates():
+    today = NL.today()
+    assert NL.parse_date("v") == today.isoformat()
+    assert NL.parse_date("+7") == (today + dt.timedelta(days=7)).isoformat()
+    assert NL.parse_date("2512") == f"{today.year}-12-25"
+    assert NL.parse_date("251226") == NL.parse_date("25-12-2026") == NL.parse_date("25/12/26") == "2026-12-25"
+    assert US.parse_date("12252026") == "2026-12-25"
+    for wrong in ("31-02-2026", "morgenochtend", "1-2-3-4"):
+        with pytest.raises(InputError):
+            NL.parse_date(wrong)
+
+
+def test_time_zone():
+    assert NL.parse_datetime("25-12-2026 10:00") == "2026-12-25 09:00:00"
+    assert NL.parse_datetime("25-07-2026 10:00") == "2026-07-25 08:00:00"
+    assert NL.datetime("2026-12-25 09:00:00") == "25-12-2026 10:00"
+
+
+def test_terminal_codes_are_removed():
+    text = display("goed\x1b]0;titel\x07\x1b[31mrood\r\nweg", {"type": "char"}, NL)
+    assert "\x1b" not in text and "\x07" not in text and "\r" not in text
+
+
+def test_width():
+    assert width("日本") == 4 and width(clip("日本語", 5)) <= 5
+    assert pad("ab", 5, right=True) == "   ab" and width(leader("Klant", 16)) == 17
+    assert all(width(line) <= 10 for line in wrap("een lange regel met woorden en eenheellangwoord", 10))
+
+
+def test_html():
+    text = html_to_text("<p>Een &amp; twee</p><ul><li>punt</li></ul><script>kwaad()</script>")
+    assert "Een & twee" in text and "punt" in text and "kwaad" not in text
+    assert "<b>" not in text_to_html("<b>x</b>")

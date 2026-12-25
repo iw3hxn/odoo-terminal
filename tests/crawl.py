@@ -1,0 +1,134 @@
+"""Open every menu of an Odoo database and report everything that goes wrong.
+
+    python tests/crawl.py http://127.0.0.1:8919 demo admin admin [search word]
+"""
+
+from __future__ import annotations
+
+import collections
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).parents[1]), str(Path(__file__).parent)]
+
+from harness import Driver
+
+from odooterm.rpc import Session
+from odooterm.ui.agenda import AgendaScreen
+from odooterm.ui.analysis import AnalysisScreen
+from odooterm.ui.form import FormScreen
+from odooterm.ui.list import ListScreen
+
+
+def main() -> int:
+    url, db, user, password, *rest = sys.argv[1:]
+    needle = rest[0].lower() if rest else ""
+    session = Session(url, db)
+    session.login(user, password)
+    driver = Driver(session, Path(tempfile.mkdtemp()), 80, 24)
+    driver.auto_escape = True
+    app = driver.app
+    session.set_debug(True)
+    app.debug = True
+    app.reload_menus()
+    problems, notes, kinds, seen = [], [], collections.Counter(), set()
+    slow = []
+
+    def attempt(where: str, work) -> bool:
+        before, driver.shown = driver.shown, []
+        began = time.time()
+        try:
+            work()
+            ok = True
+        except Exception as exc:
+            driver.crashes.clear()
+            frames = traceback.extract_tb(exc.__traceback__)[-2:]
+            problems.append(f"{where}: {type(exc).__name__}: {exc}\n      " + " <- ".join(
+                f"{Path(f.filename).name}:{f.lineno}" for f in reversed(frames)))
+            ok = False
+        app.dialogs.clear()
+        if time.time() - began > 4:
+            slow.append(f"{where}: {time.time() - began:.1f}s")
+        for screen in driver.shown:
+            notes.append(f"{where}: " + " ".join(line.strip("│┌└─┐┘ ") for line in screen.split("\n") if "│" in line)[:260])
+        if app.status_style == "error" and app.status:
+            notes.append(f"{where}: [status] {app.status}")
+        app.status = ""
+        driver.shown = before
+        return ok
+
+    def examine(where: str) -> None:
+        for size in ((80, 24), (150, 45), (60, 20)):
+            driver.term.resize(*size)
+            attempt(f"{where} {size}", lambda: driver.send("IDLE"))
+        driver.term.resize(80, 24)
+        screen = app.screen
+        if isinstance(screen, FormScreen):
+            tabs = [c for c in screen.cells if c.kind == "tabs"]
+            for _ in range(len(tabs[0].text) if tabs else 0):
+                attempt(f"{where} tab", lambda: driver.send("PGDN"))
+            attempt(f"{where} focus", lambda: driver.send(*["DOWN"] * 30, *["TAB"] * 10, *["UP"] * 10))
+        if isinstance(screen, AgendaScreen):
+            for keys in ("TAB", "TAB", "DOWN", "RIGHT", "PGDN"), ("w", "TAB", "TAB", "UP", "LEFT", "PGUP"), ("l", "DOWN", "w"), ("l",):
+                attempt(f"{where} {keys}", lambda: driver.send(*keys))
+        if isinstance(screen, AnalysisScreen):
+            if screen.mode == "pivot":
+                attempt(f"{where} G", lambda: driver.send("g"))
+            for screen.kind in ("bars", "columns", "lines", "pie"):
+                for size in ((80, 24), (150, 45), (60, 20)):
+                    driver.term.resize(*size)
+                    attempt(f"{where} {screen.kind} {size}", lambda: driver.send("RIGHT", "END", "HOME"))
+            driver.term.resize(80, 24)
+            attempt(f"{where} G", lambda: driver.send("g"))
+        attempt(f"{where} F9", lambda: driver.send("F9"))
+
+    items = [(menu, label) for menu, label in app.menu_items() if needle in label.lower()]
+    for menu, label in items:
+        if menu["actionID"] in seen:
+            continue
+        seen.add(menu["actionID"])
+        app.stack = app.stack[:1]
+        if not attempt(label, lambda m=menu: driver.do(lambda: app.actions.run(m["actionID"]))) or len(app.stack) < 2:
+            kinds["geen scherm"] += 1
+            notes.append(f"{label}: opent geen scherm")
+            continue
+        kinds[type(app.screen).__name__] += 1
+        examine(label)
+        if isinstance(app.screen, ListScreen):
+            lister = app.screen
+            row = next((r for r in lister.rows if r.kind == "record"), None)
+            if row is None and lister.rows:
+                attempt(f"{label} groep", lambda: driver.send("HOME", "ENTER"))
+                row = next((r for r in lister.rows if r.kind == "record"), None)
+            if row is not None:
+                depth = len(app.stack)
+                attempt(f"{label} > record", lambda: driver.do(lambda: lister.open_record(row.data["id"])))
+                if len(app.stack) > depth:
+                    kinds["record"] += 1
+                    examine(f"{label} > record")
+                del app.stack[depth:]
+            if lister.can_create:
+                depth = len(app.stack)
+                attempt(f"{label} > nieuw", lambda: driver.do(lister.new))
+                if len(app.stack) > depth:
+                    kinds["nieuw"] += 1
+                    examine(f"{label} > nieuw")
+                del app.stack[depth:]
+    print(f"{len(seen)} acties geopend: {dict(kinds)}")
+    print(f"\n{len(problems)} PROBLEMEN")
+    for text in dict.fromkeys(problems):
+        print(" -", text)
+    print(f"\n{len(notes)} MELDINGEN")
+    for text in dict.fromkeys(notes):
+        if " F9: " not in text:
+            print(" -", text)
+    print("\nTRAAG:", *slow, sep="\n - ")
+    session.logout()
+    return bool(problems)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

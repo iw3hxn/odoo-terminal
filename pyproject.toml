@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "odooterm"
+version = "0.1.0"
+description = "Old-school ERP: use Odoo 18, 19 and 20 CE from a Linux terminal"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Mario Gielissen"}]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+odoo-term = "odooterm.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["odooterm*"]
+
+[tool.setuptools.package-data]
+odooterm = ["lang/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["server: needs the test server from dev/compose.yml"]

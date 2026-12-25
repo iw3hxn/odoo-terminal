@@ -1,0 +1,652 @@
+"""Operates the real application with keys against the test server."""
+
+import datetime as dt
+import shutil
+
+import pytest
+
+pytestmark = pytest.mark.server
+
+
+def open_action(driver, xmlid):
+    driver.do(lambda: driver.app.actions.run(xmlid))
+    return driver.app.screen
+
+
+def focus(driver, name):
+    for _ in range(60):
+        if getattr(getattr(driver.app.screen.focus, "info", None), "name", "") == name:
+            return
+        driver.send("TAB")
+    raise AssertionError(f"{name} is niet met Tab te bereiken")
+
+
+def new_order(driver, product="FURN_7777", quantity="2"):
+    open_action(driver, "sale.action_quotations_with_onboarding")
+    driver.send("F6")
+    driver.send("=gemini", "ENTER", "ENTER")
+    driver.send("F6", f"={product}", "ENTER")
+    driver.send(f"={quantity}", "ENTER", "F2")
+    return driver.app.screen.record
+
+
+def test_order_to_payment(driver, session):
+    order = new_order(driver)
+    assert order.id and order.data["order_line"].records[0].data["price_subtotal"] == 140
+    driver.send("F9", "=bevestig", "ENTER")
+    assert order.data["state"] == "sale"
+
+    driver.send("F9", "=levering:", "ENTER")
+    picking = driver.app.screen.record
+    assert picking.model == "stock.picking"
+    driver.send("F9", "=controleer", "ENTER")
+    if picking.data["state"] != "assigned":
+        focus(driver, "move_ids" if session.major >= 19 else "move_ids_without_package")
+        if session.major >= 19:  # there the description comes first
+            driver.send("TAB")
+        driver.send("=2", "ENTER")
+    driver.send("F9", "=bevestig", "ENTER")
+    if driver.app.screen.model == "confirm.stock.sms":
+        driver.send("F9", "=sms uit", "ENTER")
+    assert picking.data["state"] == "done"
+    driver.send("ESC")
+    assert order.data["order_line"].records[0].data["qty_delivered"] == 2
+
+    driver.send("F9", "=factuur maken", "ENTER")
+    driver.send("F2")
+    invoice = driver.app.screen.record
+    assert invoice.model == "account.move" and invoice.id
+    driver.send("F9", "=bevestig", "ENTER")
+    assert invoice.data["state"] == "posted"
+    driver.send("F9", "=betaal", "ENTER")
+    assert driver.app.screen.model == "account.payment.register"
+    driver.send("F2")
+    [state] = session.call("account.move", "read", [invoice.id], ["payment_state"])
+    assert state["payment_state"] in ("paid", "in_payment")
+
+
+def test_price_calculation_and_section_line(driver, session):
+    open_action(driver, "sale.action_quotations_with_onboarding")
+    driver.send("F6")
+    driver.send("=gemini", "ENTER", "ENTER")
+    driver.send("F6", "=FURN_7777", "ENTER")
+    driver.send("=3", "ENTER")
+    focus_column(driver, "price_unit")
+    text = driver.send("=100*0,9", "ENTER")
+    assert "270,00" in text
+    driver.send("INS", "=sectie", "ENTER")
+    driver.send("ENTER", "=Montage", "ENTER")
+    driver.send("F2")
+    record = driver.app.screen.record
+    lines = session.call("sale.order.line", "search_read", [["order_id", "=", record.id]],
+                         ["name", "display_type", "price_subtotal"])
+    assert sorted((line["display_type"] or "", line["price_subtotal"]) for line in lines) == [("", 270.0), ("line_section", 0)]
+
+
+def focus_column(driver, name):
+    screen = driver.app.screen
+    item = screen._grid_item()
+    state = screen.grid_state(item)
+    for _ in range(20):
+        if state["columns"][state["col"]].name == name:
+            return
+        driver.send("TAB")
+    raise AssertionError(name)
+
+
+def test_missing_field_is_reported(driver):
+    open_action(driver, "base.action_partner_form")
+    driver.send("F6")
+    text = driver.send("F2")
+    assert "Verplicht" in text and driver.app.screen.record.id is None
+
+
+def test_unsaved_changes_are_protected(driver):
+    open_action(driver, "base.action_partner_form")
+    driver.send("F6")
+    driver.send("=Niet bewaren", "ENTER")
+    assert "nog niet zijn bewaard" in driver.send("ESC")
+    assert driver.app.screen.record.dirty
+    driver.send("ESC", "RIGHT", "ENTER")
+    assert type(driver.app.screen).__name__ == "ListScreen"
+
+
+def test_search_group_and_option_codes(driver, session):
+    for name in ("Zoektest Een", "Zoektest Twee"):
+        session.call("res.partner", "create", [{"name": name, "email": "zoek@example.com"}])
+    screen = open_action(driver, "base.action_partner_form")
+    driver.send("F7", "=zoektest", "ENTER")
+    assert len(screen.rows) >= 2
+    driver.send("F8", "=land", "ENTER")
+    assert any(row.kind != "record" for row in screen.rows)
+    open_action(driver, "base.action_partner_form")
+    driver.send("F7", "=zoektest", "ENTER")
+    count = len(driver.app.screen.rows)
+    driver.send("HOME", *["4"] * count, "ENTER", "v")
+    assert session.call("res.partner", "search_count", [["name", "like", "Zoektest"]]) == 0
+
+
+def test_search_bar_shows_the_active_filters(driver):
+    screen = open_action(driver, "base.action_partner_form")
+    screen.search.facets.clear()
+    assert "/ om te zoeken" in driver.send("IDLE").split("\n")[1]
+    line = driver.send("/", "=gemini", "ENTER").split("\n")[1]
+    assert line.strip().startswith("Zoek: [") and "gemini]" in line
+
+
+def test_space_marks_several_filters(driver):
+    screen = open_action(driver, "sale.action_orders")
+    state = screen.search
+    state.facets.clear()
+    shown = [f for f in state.search.filters if state.shown(f)]
+    first, second = [f for f in shown if not f.date][:2]
+    steps = shown.index(second) - shown.index(first)
+    start = ["DOWN"] * shown.index(first)
+    assert "[X]" in driver.send("F7", *start, " ") and not state.facets
+    driver.send("F7", *start, " ", *["DOWN"] * steps, " ", "ENTER")
+    assert {f.name for f in state.facets} == {first.name, second.name}
+    driver.send("F7", *start, " ", "ENTER")
+    assert {f.name for f in state.facets} == {second.name}
+    driver.send("F7", "=gemini furniture", "ENTER")
+    assert "gemini furniture" in state.summary()
+
+
+def date_filter(state, field):
+    return next(f for f in state.search.filters if f.date == field and state.shown(f))
+
+
+def test_periods_of_a_date_filter(driver):
+    state = open_action(driver, "account.action_account_invoice_report_all").search
+    item, today = date_filter(state, "invoice_date"), driver.app.locale.today()
+    assert item.label != item.name  # without a name of its own it gets the name of the field
+    state.facets = []
+    state.toggle_period(item, "month")
+    assert state.chosen_periods(item) == ["month", "year"]  # a month belongs to a year
+    first = today.replace(day=1)
+    assert state.domain()[1:] == [["invoice_date", ">=", str(first)],
+                                  ["invoice_date", "<", str((first + dt.timedelta(days=31)).replace(day=1))]]
+    state.toggle_period(item, "year-1")
+    assert state.facets[0].label.count("/") == 1  # the same month in two years
+    state.toggle_period(item, "today")
+    assert state.chosen_periods(item) == ["today"]
+    state.toggle_period(item, "second_quarter")
+    assert ["invoice_date", ">=", f"{today.year}-04-01"] in state.domain()
+    state.toggle_period(item, "year")
+    assert not state.facets  # no year, no period
+
+
+def test_date_filter_in_the_window(driver):
+    driver.term.resize(100, 45)
+    state = open_action(driver, "account.action_account_invoice_report_all").search
+    item = date_filter(state, "invoice_date")
+    state.facets = []
+    steps = ["DOWN"] * [f for f in state.search.filters if state.shown(f)].index(item)
+    text = driver.send("F7", *steps, " ")
+    assert "Filters" in text and "Groeperen op" in text and "Favorieten" in text and "Kwartaal 4" in text
+    driver.send("F7", *steps, " ", "DOWN", " ", "DOWN", " ", "ENTER")
+    assert sorted(state.chosen_periods(item)) == ["month", "month-1", "year"]
+    last = next(i for i, (key, _) in enumerate(p for p in state.periods(item) if p[0]) if key == "week") + 3
+    state.facets = []
+    driver.send("F7", *steps, " ", *["DOWN"] * (last - 1), "ENTER", "=01-02-2026", "ENTER", "=15-02-2026", "ENTER")
+    assert state.domain() == ["&", ["invoice_date", ">=", "2026-02-01"], ["invoice_date", "<", "2026-02-16"]]
+
+
+def test_group_by_in_the_window(driver):
+    screen = open_action(driver, "sale.action_orders")
+    state = screen.search
+    state.group_by = []
+    driver.send("F7", "RIGHT", " ", "ENTER")
+    assert len(state.group_by) == 1 and screen.rows[0].kind == "group"
+    state.group_by = []
+    state.toggle_group("date_order", "month")
+    state.toggle_group("date_order", "year")
+    assert state.group_by == ["date_order:year", "date_order:month"]
+    state.toggle_group("date_order", "month")
+    assert state.group_by == ["date_order:year"]
+
+
+def test_favourites(driver, session):
+    screen = open_action(driver, "sale.action_orders")
+    state = screen.search
+    names = lambda: [f["name"] for f in state.favorites]
+    try:
+        driver.send("F7", "=gemini", "ENTER")
+        state.group_by, state.order = ["partner_id"], "name desc"
+        driver.send("F7", "RIGHT", "RIGHT", "END", *["DOWN"] * len(state.favorites), "ENTER", "=Testfavoriet", "ENTER", "ENTER")
+        assert "Testfavoriet" in names()
+        domain = state.domain()
+
+        state = open_action(driver, "sale.action_orders").search
+        assert "Testfavoriet" in names()
+        place = ["DOWN"] * names().index("Testfavoriet")
+        driver.send("F7", "RIGHT", "RIGHT", *place, " ", "ENTER")
+        assert (state.group_by, state.order) == (["partner_id"], "name desc")
+        assert state.summary().startswith("Testfavoriet") and len(state.domain()) == len(domain)
+        driver.send("F7", "RIGHT", "RIGHT", *place, " ", "ENTER")
+        assert not state.facets and not state.group_by
+        driver.send("F7", "RIGHT", "RIGHT", *place, "DEL", "LEFT", "ENTER", "ESC")
+        assert "Testfavoriet" not in names()
+    finally:
+        session.call("ir.filters", "unlink", session.call("ir.filters", "search", [["name", "=", "Testfavoriet"]]))
+        session.forget_views()
+
+
+def test_favourite_of_a_report(driver):
+    screen = open_action(driver, "account.action_account_invoice_report_all")
+    favorite = {"id": 1, "name": "Per land", "domain": "[]", "sort": "[]",
+                "context": "{'group_by': ['invoice_date:month', 'country_id']}"}
+    screen.search.favorites = [favorite]
+    screen.mode = "graph"
+    driver.send("F7", "RIGHT", "RIGHT", "ENTER")
+    assert (screen.rows_by, screen.cols_by) == (["invoice_date:month"], ["country_id"])
+    screen.mode = "pivot"
+    favorite["context"] = "{'group_by': ['partner_id'], 'pivot_column_groupby': ['invoice_date:year'], 'pivot_measures': ['quantity']}"
+    driver.send("F7", "RIGHT", "RIGHT", "ENTER")  # off
+    driver.send("F7", "RIGHT", "RIGHT", "ENTER")
+    assert (screen.rows_by, screen.cols_by, screen.measure) == (["partner_id"], ["invoice_date:year"], "quantity")
+
+
+def test_space_never_carries_out(driver):
+    screen = open_action(driver, "sale.action_orders")
+    driver.send("F7", "=gemini", "ENTER")  # Odoo 18 has no default filter here
+    before = screen.search.summary()
+    assert "Zoeken en filteren" in driver.send("F7", *["UP"], " ")  # the last line clears everything
+    assert "Acties" in driver.send("F9", " ")
+    assert driver.app.screen is screen and screen.search.summary() == before != ""
+
+
+def test_space_switches_groupings(driver):
+    state = open_action(driver, "sale.action_orders").search
+    state.group_by = []
+    names = [g.group_by for g in state.search.groups if state.metas.get(g.group_by, {}).get("type") == "many2one"][:2]
+    at = [[g.group_by for g in state.search.groups].index(n) for n in names]
+    driver.send("F8", *["DOWN"] * at[0], " ", *["DOWN"] * (at[1] - at[0]), " ", "ENTER")
+    assert state.group_by == names
+    assert "[X]" in driver.send("F8")
+    driver.send("F8", *["DOWN"] * (at[0] + 1), " ", "ENTER")
+    assert state.group_by == names[1:]
+
+
+def test_sending_a_quotation_by_mail(driver):
+    order = new_order(driver)
+    driver.send("F9", "ENTER")  # Send, the first line
+    if driver.app.screen.model == "base.document.layout":  # a new company first chooses its letterhead
+        driver.send("F2")
+    assert driver.app.screen.model == "mail.compose.message" and driver.app.screen.record.data["partner_ids"]
+    driver.send("F9", "=verzenden", "ENTER")
+    assert driver.app.screen.record is order and order.data["state"] == "sent"
+    assert driver.app.status == "Bericht verstuurd." or driver.app.session.major == 18
+
+
+@pytest.mark.skipif(not shutil.which("pdftotext"), reason="pdftotext is not installed")
+def test_print_preview_as_text(driver, tmp_path):
+    new_order(driver)
+    text = driver.send("F9", "=offerte / order", "ENTER")
+    assert "Offerte" in text and "140,00" in text and "S=Bewaren" in text
+
+
+def test_switching_company_leaves_the_previous_one_out(driver, session):
+    first = session.company_ids
+    current = session.companies[first[0]]
+    other = next(c for c in session.companies.values() if c["id"] not in first and not c.get("child_ids"))
+    try:
+        driver.send("F9", "=bedrijf wisselen", "ENTER", f"={other['name']}", "ENTER", "ENTER")
+        assert session.company_ids == [other["id"]]
+        assert driver.app.status.startswith("U werkt nu in") and not driver.app.status.endswith("..")
+        session.set_companies([other["id"], current["id"]])  # the same company again keeps what was marked
+        driver.send("F9", "=bedrijf wisselen", "ENTER", f"={other['name']}", "ENTER", "ENTER")
+        assert session.company_ids == [other["id"], current["id"]]
+    finally:
+        session.set_companies(first)
+        driver.app.reload_menus()
+
+
+def test_logging_out_returns_to_the_login_screen(session, tmp_path):
+    from harness import Driver
+    from odooterm.rpc import Session
+    for keys in (("^Q", "ENTER"), ("F9", "=afmelden", "ENTER", "ENTER")):
+        own = Session(session.url, session.db)
+        own.login("admin", "admin")
+        driver = Driver(own, tmp_path)
+        driver.send("^Q", "ESC")
+        assert driver.app.session is own and own.uid
+        driver.send(*keys)
+        assert driver.app.running and driver.app.session is None and not driver.app.stack and not own.uid
+
+
+def test_browser_only_parts_are_left_out(driver):
+    new_order(driver)
+    assert "Voorbeeld" not in driver.send("F9")
+    driver.send("ESC")
+    labels = [label for _, label in driver.app.menu_items()]
+    assert any(label.startswith("Chat") for label in labels) and any("Verkoop" in label for label in labels)
+    assert not [label for label in labels if "Dashboards > Dashboards" in label or "Thema store" in label or "Audio" in label]
+    screen = driver.app.screen
+    for action in ({"type": "ir.actions.client", "tag": "some_dashboard"}, {"type": "ir.actions.act_url", "url": "/my/orders/1"}):
+        driver.do(lambda: driver.app.actions.run(action))
+        assert driver.app.screen is screen and "alleen in de browser" in driver.app.status
+
+
+def test_export_and_import(driver, session, tmp_path):
+    source = tmp_path / "klanten.csv"
+    source.write_text("name;email;city\nImporttest;imp@example.com;Utrecht\n", encoding="utf-8")
+    open_action(driver, "base.action_partner_form")
+    driver.send("F9", "=import", "ENTER", f"={source}", "ENTER", "j")
+    ids = session.call("res.partner", "search", [["name", "=", "Importtest"], ["city", "=", "Utrecht"]])
+    assert ids
+    driver.send("F7", "=importtest", "ENTER")
+    target = tmp_path / "uit.csv"
+    driver.send("^E", "^U", f"={target}", "ENTER")
+    assert "Importtest" in target.read_text(encoding="utf-8-sig")
+    session.call("res.partner", "unlink", ids)
+
+
+def test_messages_activity_and_attachment(driver, session, tmp_path):
+    record = new_order(driver)
+    driver.send("F10")
+    assert "Belt morgen" in driver.send("F6", "=Belt morgen", "F2")
+    driver.send("F8")
+    driver.send("F2")
+    assert session.call("mail.activity", "search_count",
+                        [["res_model", "=", "sale.order"], ["res_id", "=", record.id]]) == 1
+    driver.send("ESC")
+    bestand = tmp_path / "brief.txt"
+    bestand.write_text("hallo")
+    driver.send("F9", "=bijlagen", "ENTER")
+    assert "brief.txt" in driver.send("F6", f"={bestand}", "ENTER")
+
+
+def test_older_messages_changes_and_chat(driver, session):
+    from odooterm.ui.chatter import ChannelsScreen, ChatterScreen, InboxScreen
+    partner = session.call("res.partner", "create", [{"name": "Berichtentest"}])[0]
+    for number in range(35):
+        session.call("res.partner", "message_post", [partner], body=f"bericht {number}")
+    driver.do(lambda: driver.app.push(ChatterScreen(driver.app, "res.partner", partner, "x")))
+    screen = driver.app.screen
+    assert [screen.messages[0]["text"], len(screen.messages), screen.more] == ["bericht 34", 30, True]
+    older = screen._fetch(screen.messages[-1]["id"])
+    assert older[0]["text"] == "bericht 4" and older[0]["author"] != "Systeem"
+    session.call("res.partner", "unlink", [partner])
+
+    order = new_order(driver)
+    session.call("sale.order", "action_confirm", [order.id])
+    assert "→ Verkooporder" in driver.send("F10").replace("\n", " ")
+
+    colleague = session.call("res.users", "search_read", [["share", "=", False], ["id", "!=", session.uid]], ["name"], limit=1)[0]
+    driver.do(lambda: driver.app.push(ChannelsScreen(driver.app)))
+    driver.send("F6", f"={colleague['name']}", "ENTER")
+    assert type(driver.app.screen).__name__ == "ChatScreen"
+    assert "hallo collega" in driver.send("ENTER", "=hallo collega", "F2")
+    driver.do(lambda: driver.app.push(InboxScreen(driver.app)))
+    assert isinstance(driver.app.screen, InboxScreen)
+
+
+def test_more_companies(driver, session, tmp_path):
+    first = session.company_ids
+    other = next(c for c in session.companies.values() if c["id"] not in first)
+    try:
+        driver.term.keys.extend([*other["name"], "ENTER", "ENTER"])
+        driver.do(driver.app.choose_companies)
+        assert session.company_ids[0] == other["id"] and other["name"][:20] in driver.send("IDLE")
+        partner = session.call("res.partner", "create", [{"name": "Bedrijventest", "company_id": other["id"]}])[0]
+        session.set_companies(first)
+        assert not session.call("res.partner", "search", [["id", "=", partner]])
+        show = {"type": "ir.actions.act_window", "res_model": "res.partner", "res_id": partner, "views": [(False, "form")]}
+        driver.term.keys.extend(["RIGHT", "ENTER"])
+        driver.do(lambda: driver.app.actions.run(show))
+        assert session.company_ids == [*first, other["id"]] and "+1" in driver.send("IDLE").split("\n")[0]
+        assert session.call("res.partner", "search", [["id", "=", partner]]) == [partner]
+        session.call("res.partner", "unlink", [partner])
+    finally:
+        session.set_companies(first)
+
+
+def test_pdf_report(driver, session):
+    record = new_order(driver)
+    action = session.load_action("sale.action_report_saleorder", {})
+    content, name = session.report(action, [record.id])
+    assert content.startswith(b"%PDF") and name.endswith(".pdf")
+
+
+def test_settings_open_on_the_right_tab(driver):
+    screen = open_action(driver, "sale.action_sale_config_settings")
+    pages = next(i for i in screen.form.items if type(i).__name__ == "NotebookItem")
+    assert pages.pages[screen.pages[id(pages)]].name == "sale_management"
+
+
+def test_calendar_and_analysis(driver, session):
+    screen = open_action(driver, "calendar.action_calendar_event")
+    assert type(screen).__name__ == "AgendaScreen"
+    text = driver.send("F6")
+    assert "Afspraak" in text
+    driver.send("=Testafspraak", "ENTER", "F2")
+    assert driver.app.screen.record.id
+    session.call("calendar.event", "unlink", [driver.app.screen.record.id])
+    open_action(driver, "sale.action_order_report_all")
+    assert "Totaal" in driver.send("IDLE")
+
+
+def test_calendar_grid(driver, session):
+    day = driver.app.locale.today().replace(day=1) + dt.timedelta(days=9)
+    day -= dt.timedelta(days=day.weekday())  # a Monday, with the whole week in one month
+    at = lambda hour, days=0: driver.app.locale.to_server(dt.datetime.combine(day + dt.timedelta(days=days), dt.time(hour)))
+    events = [session.call("calendar.event", "create", values) for values in (
+        {"name": "Raster een", "start": at(9), "stop": at(11)},
+        {"name": "Raster twee", "start": at(10), "stop": at(12)},
+        {"name": "Rasterbeurs", "allday": True, "start_date": str(day + dt.timedelta(days=1)),
+         "stop_date": str(day + dt.timedelta(days=3)), "start": at(8, 1), "stop": at(18, 3)})]
+    try:
+        driver.term.resize(120, 40)
+        screen = open_action(driver, "calendar.action_calendar_event")
+        screen.search.facets = []
+        if screen.week:
+            driver.send("w")
+        screen.day = day
+        text = driver.send("F5")
+        assert f"►{day.day}◄" in text and "09:00 Raster" in text and "┼" in text
+        assert text.count("Rasterbeurs") == 1  # one bar over three days
+
+        text = driver.send("w")
+        assert screen.week and "10:00 │" in text and "─┴─" in text
+        screen.minute = 9 * 60
+        assert [e.event["display_name"] for e in screen._selected()] == ["Raster een"]
+        driver.send("DOWN", "DOWN")
+        assert {e.event["display_name"] for e in screen._selected()} >= {"Raster een", "Raster twee"}
+        driver.send("RIGHT")
+        assert screen.day == day + dt.timedelta(days=1)
+        screen.minute = -1
+        driver.send("ENTER")
+        assert driver.app.screen.record.data["name"] == "Rasterbeurs"
+        driver.send("F12")
+
+        assert "Raster een" in driver.send("l") and not screen.drawn  # the list per day
+        driver.send("l")
+        driver.term.resize(50, 20)
+        driver.send("IDLE")
+        assert not screen.drawn  # too narrow for a grid
+    finally:
+        session.call("calendar.event", "unlink", events)
+
+
+def test_calendar_by_a_date_without_order(driver):
+    open_action(driver, "sale.action_orders")
+    driver.do(lambda: driver.app.actions.switch(driver.app.screen, "calendar"))
+    assert type(driver.app.screen).__name__ == "AgendaScreen"
+
+
+def test_calendar_shows_own_events(driver, session):
+    begin = driver.app.locale.to_server(dt.datetime.combine(driver.app.locale.today(), dt.time(9)))
+    other = session.call("res.partner", "create", {"name": "Raster Collega"})
+    event = session.call("calendar.event", "create", {
+        "name": "Van een ander", "start": begin, "stop": begin, "partner_ids": [[6, 0, [other]]],
+        "user_id": session.call("res.users", "search", [["id", "!=", session.uid], ["share", "=", False]], limit=1)[0]})
+    ticked = "partner_checked" if session.major < 20 else "active"
+    kept = session.call("calendar.filters", "search", [["user_id", "=", session.uid], [ticked, "=", True]])
+    session.call("calendar.filters", "write", kept, {ticked: False})
+    try:
+        screen = open_action(driver, "calendar.action_calendar_event")
+        shown = lambda: event in [e.event["id"] for e in screen.entries]
+        assert not shown() and "Van: " in driver.send("IDLE")
+        driver.send("p", "END", "ENTER", "=Raster Collega", "ENTER")  # add and tick a colleague
+        assert shown() and [o["name"] for o in screen.others if o["checked"]] == ["Raster Collega"]
+        place = [o["name"] for o in screen.others].index("Raster Collega") + 1
+        driver.send("p", "HOME", *["DOWN"] * place, " ", "ENTER")
+        assert not shown() and not any(o["checked"] for o in screen.others)
+        driver.send("p", "END", "UP", " ", "ENTER")  # everyone
+        assert shown() and screen.everyone
+    finally:
+        session.call("calendar.event", "unlink", [event])
+        session.call("calendar.filters", "unlink", session.call(
+            "calendar.filters", "search", [["partner_id", "=", other]], context={"active_test": False}))
+        session.call("res.partner", "unlink", [other])
+        session.call("calendar.filters", "write", kept, {ticked: True})
+
+
+def test_new_event_at_the_cursor(driver):
+    screen = open_action(driver, "calendar.action_calendar_event")
+    if not screen.week:
+        driver.send("w")
+    screen.minute = 14 * 60
+    driver.send("F6")
+    begin = driver.app.locale.to_local(driver.app.screen.record.data["start"])
+    assert (begin.date(), begin.hour) == (screen.day, 14)
+
+
+def test_charts(driver, session):
+    new_order(driver)
+    screen = open_action(driver, "sale.action_order_report_all")
+    if screen.mode != "graph":
+        driver.send("g")
+    screen.rows_by, screen.cols_by = ["date:month"], ["state"]
+    screen.reload()
+    for kind, sign in ("bars", "█"), ("columns", "└"), ("lines", "■"), ("pie", "%"):
+        screen.kind = kind
+        text = driver.send("IDLE")
+        assert sign in text and "Totaal:" in text, kind
+    assert "Taart" in driver.send("t")
+    driver.send("ENTER")
+    assert type(driver.app.screen).__name__ == "ListScreen"
+
+
+def test_chart_of_a_dashboard(driver, session):
+    screen = open_action(driver, "account.open_account_journal_dashboard_kanban")
+    assert screen.graph == "kanban_dashboard_graph"
+    driver.send("IDLE")
+    chart = '[{"key": "Saldo", "values": [{"label": "Een", "value": 5}, {"label": "Twee", "value": -3}]}]'
+    screen.rows[0].data[screen.graph] = chart
+    del screen.rows[1:]
+    text = driver.send("IDLE")
+    assert "Saldo" in text and "Twee" in text and "█" in text and "░" in text
+
+
+def test_expired_session_keeps_input(session, tmp_path):
+    from conftest import DB, URL
+    from harness import Driver
+
+    from odooterm.rpc import Session
+    session = Session(URL, DB)  # a session of its own: the shared one stays intact
+    session.login("admin", "admin")
+    driver = Driver(session, tmp_path)
+    open_action(driver, "base.action_partner_form")
+    driver.send("F6")
+    name = f"Sessietest {dt.datetime.now():%H%M%S}"
+    driver.send(f"={name}", "ENTER")
+    session.jsonrpc("/web/session/destroy", {})
+    driver.send("F2", "=admin", "ENTER")
+    assert driver.app.screen.record.data["name"] == name
+    driver.send("F2")
+    partner = driver.app.screen.record.id
+    assert partner
+    session.call("res.partner", "unlink", [partner])
+
+
+@pytest.mark.parametrize("size", [(80, 24), (132, 43), (60, 16)])
+def test_every_size_fits(driver, size):
+    driver.term.resize(*size)
+    new_order(driver)
+    text = driver.send("IDLE")
+    lines = text.split("\n")
+    assert len(lines) == size[1] and all(len(line) <= size[0] for line in lines)
+    assert "F12=Terug" in text
+
+
+def test_missing_page_is_not_an_expired_session(session):
+    from odooterm.rpc import ConnectionFailed, SessionExpired
+    with pytest.raises(ConnectionFailed) as caught:
+        session.jsonrpc("/bestaat/niet", {})
+    assert not isinstance(caught.value, SessionExpired)
+
+
+def pull_down(driver):
+    return driver.app.stack[0].pull
+
+
+def test_menu_unfolds_with_arrows_and_numbers(driver):
+    pull = pull_down(driver)
+    names = [menu["name"] for menu in pull.bar()]
+    number = names.index("Verkoop") + 1
+    text = driver.send(f"={number}", "ENTER")
+    assert "Orders ►" in text and pull.path == [number - 1, 0]
+    assert "Offertes" in driver.send("RIGHT")
+    driver.send("LEFT", "ESC")
+    assert pull.path == [number - 1]
+    assert "bestaat niet" in driver.send("=99", "ENTER") and pull.path == [number - 1]
+    driver.send(f"={number}.1.1", "ENTER")
+    assert driver.app.screen.model == "sale.order"
+
+
+def test_every_menu_can_be_unfolded(driver):
+    pull = pull_down(driver)
+    driver.send("DOWN")
+    seen = []
+    for size in ((80, 24), (60, 14), (132, 43)):
+        driver.term.resize(*size)
+        for _ in pull.bar():
+            driver.send(*["END", "RIGHT", "LEFT"] if len(pull.path) > 1 else ["IDLE"])
+            seen.append(len(pull.path) > 1)
+            pull.path = pull.path[:2]
+            driver.send("RIGHT" if len(pull.path) < 2 else "HOME")
+            pull._sideways(1, len(pull.bar()))
+    assert sum(seen) > len(seen) / 2
+
+
+def test_every_app_can_open_its_own_screen(driver):
+    menus = driver.app.menus or driver.app.session.menus()
+    reachable = {entry["actionID"] for entry in menus.values() if entry.get("actionID") and not entry.get("children")}
+    for key in menus["root"]["children"]:
+        app = menus[str(key)]
+        assert not app.get("actionID") or app["actionID"] in reachable, app["name"]
+
+
+def test_menu_over_a_form_keeps_unsaved_input(driver):
+    open_action(driver, "base.action_partner_form")
+    driver.send("F6")
+    driver.send("=Menutest", "ENTER")
+    form = driver.app.screen
+    assert "Keuze of zoekwoord" in driver.send("F3")
+    driver.send("F3", "F12")
+    assert driver.app.screen is form and form.record.data["name"] == "Menutest"
+    assert "nog niet zijn bewaard" in driver.send("F3", "F3")
+    driver.send("F3", "F3", "n")
+    assert type(driver.app.screen).__name__ == "MenuScreen"
+
+
+def test_language_follows_the_odoo_user(session, tmp_path):
+    """If the user changes the language in Odoo, the program follows at once."""
+    from harness import Driver
+    from odooterm import i18n
+    from odooterm.rpc import Session
+    own = Session(session.url, session.db)
+    own.login("admin", "admin")
+    before = own.context["lang"]
+    driver = Driver(own, tmp_path)
+    try:
+        for code, word in (("en_US", "Unfold"), ("nl_NL", "Uitklappen")):
+            own.call("res.users", "write", [own.uid], {"lang": code})
+            driver.do(lambda: driver.app.actions.run({"type": "ir.actions.client", "tag": "reload_context"}))
+            assert own.context["lang"] == code
+            assert word in driver.send("IDLE")
+    finally:
+        own.call("res.users", "write", [own.uid], {"lang": before})
+        own.logout()
+        i18n.use(before)
