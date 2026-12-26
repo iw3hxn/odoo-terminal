@@ -715,10 +715,34 @@ class SearchField:
 
 
 @dataclass
+class PanelField:
+    """A part of the search panel next to a list."""
+
+    name: str
+    label: str
+    type: str
+    multi: bool  #: several values at once, or one category
+    counters: bool
+    expand: bool  #: also show values without records
+    hierarchize: bool
+    limit: int | None
+    domain: str
+    group_by: str
+
+
+@dataclass
 class Search:
     fields: list[SearchField] = field(default_factory=list)
+    panel: list[PanelField] = field(default_factory=list)
     filters: list[Filter] = field(default_factory=list)
     groups: list[Filter] = field(default_factory=list)
+
+
+def _panel_field(node: Node, metas: dict) -> PanelField:
+    meta, limit = metas[node.get("name")], node.get("limit") or "200"
+    return PanelField(node.get("name"), node.get("string") or meta["string"], meta["type"], node.get("select") == "multi",
+                      node.flag("enable_counters"), node.flag("expand"), node.flag("hierarchize", True),
+                      int(limit) if limit.isdigit() else None, node.get("domain") or "[]", node.get("groupby") or "")
 
 
 def build_search(root: Node, metas: dict) -> Search:
@@ -729,6 +753,11 @@ def build_search(root: Node, metas: dict) -> Search:
         nonlocal group
         for child in node.children:
             if child.tag == "searchpanel":
+                search.panel = [_panel_field(n, metas) for n in child.children if n.tag == "field"
+                                and n.get("name") in metas and not always(n.get("invisible"))]
+                if any(part.domain != "[]" for part in search.panel):  # as in the browser: the counts would be wrong
+                    for part in search.panel:
+                        part.counters = part.counters and part.multi
                 continue
             if child.tag in ("separator", "group"):
                 group += 1

@@ -22,14 +22,17 @@ access rights and calculations therefore come from your own Odoo, including thos
 be installed on the server.
 
 - **All menus of your Odoo**: sales, purchase, inventory, invoicing, CRM, project, contacts, settings and so on
-- **Lists** with searching, filters, favourites, grouping, totals, sorting, choice of columns and
-  changing several lines at once
-- **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field
-- **Kanban boards** with a column per stage; cards move with `<` and `>`
+- **Lists** with searching, filters, favourites, grouping, totals, sorting, choice of columns,
+  a search panel, lines in your own order and changing several lines at once
+- **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field.
+  Texts can be translated per language and values kept as a default
+- **Kanban boards** with a column per stage; cards move with `<` and `>`, and a bar shows
+  what is late, due today and planned
+- **An activity overview**: records against types of activity
 - **A calendar** drawn as a month or week, **pivot tables** and **charts** (bars, columns, lines, pie), all in text
-- **Messages, notes, activities, attachments and chat**, with a counter on every screen for what is new
+- **Messages, notes, activities, attachments and chat**, where `@` mentions a colleague, with a counter on every screen for what is new
 - **Reports**: a print preview as text, from where the PDF can be saved or printed
-- **Export and import** of CSV files
+- **Export** to Excel or CSV with the fields you choose, also of linked records, and **import** of CSV files
 - **Several companies** and **two-factor authentication**
 - **English, Dutch, German and French**
 - Runs locally, over SSH, in `tmux` and on the Linux console, from 40x12 characters (80x24 or larger is comfortable)
@@ -107,13 +110,14 @@ ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
 | `F7` / `F8` | List: search / group. Form: previous / next |
 | `F9` | All buttons, reports and actions |
 | `F10` | Messages, notes, activities and attachments |
-| `F11` | Other view: list, kanban, calendar, pivot, graph |
+| `F11` | Other view: list, kanban, calendar, pivot, graph, activities |
 | `F12` or `Esc` | One step back |
 | `Ctrl+G` | Straight to a menu: type a few words |
 | `Ctrl+D` | Open work: your activities, messages and conversations |
 | `Ctrl+Y` | The records you opened last |
 | `Ctrl+O` | Open the linked record or the line details |
-| `Ctrl+E` | Export the list to CSV |
+| `Ctrl+E` | Export the list to Excel or CSV |
+| `Ctrl+P` / `Ctrl+V` | Move a line or card up / down, where Odoo keeps an order |
 | `Ctrl+Q` | Log out, back to the login screen; there: quit |
 
 The bottom lines of the screen always show the keys that work there.
@@ -150,15 +154,35 @@ dates in order per customer.
 the new value. You confirm before anything changes. This works in the lists where Odoo allows it in the browser too, such
 as contacts, products, leads, tasks and purchase orders. Tags are added; the ones already there stay.
 
+**Search panel:** some lists, such as stock, the chart of accounts and apps, have categories to choose from. `P` goes to
+that panel; space chooses, `←` `→` fold and Enter applies. In a window of 120 columns or more it is always visible.
+
+**Your own order:** in lists such as stages, `Ctrl+P` and `Ctrl+V` move a line up and down.
+
+**Export:** `Ctrl+E` starts with the columns of the list. Type to search for other fields, choose with space and open a
+linked record with `→` to take its fields along. `Tab` goes to the chosen fields, to put them in order. `F4` keeps the
+choice as a template, shared with the browser, `F6` switches between Excel and CSV, and `F8` makes a file that can be
+imported again. With marked lines only those are exported.
+
 **A list that keeps itself up to date:** press `R` and choose how often, from every 10 seconds to every 5 minutes, for
 example for a display in the warehouse. The second line shows when the data were fetched; if the server does not answer,
 the old data stay with their time. Calendars, tables and charts can do this too.
+
+### Forms
+
+`F9` also has commands for the field under the cursor. **Translate** shows a text in every installed language to change it
+there. **Default value** fills in the current value on new records, for you or, if you may, for all users.
 
 ### Messages and activities
 
 The main menu shows your activities (late, today, planned) and new messages. `2 new` at the top right means unread
 messages, on every screen, and a line at the bottom tells who wrote. `Ctrl+D` lists it all and opens what you choose. The
 program looks for news every half a minute while you are not typing; an open conversation does so every five seconds.
+
+Type `@` at the start of a word in a note, message or chat to mention someone; that person is notified.
+
+`F11` shows many lists, such as leads, orders and tasks, as an activity overview: a line per record, a column per type of
+activity and the first date in each cell. Enter on a cell opens the activities to complete them and `F8` plans a new one.
 
 ### Printing
 
@@ -175,7 +199,11 @@ field you choose; `F8` picks another field.
 `←` `→` go to another column and `↑` `↓` to another card; Enter opens it. `<` and `>` move the card to the next column
 and `M` to one you choose. Mark cards with the space bar to move them together. `-` folds a column, `+` unfolds it, `F6`
 makes a new record in the current column, `K` chooses what the cards show and `L` switches to a plain list. You can only
-move cards if Odoo lets you change that field: the state of an order changes with its buttons.
+move cards if Odoo lets you change that field: the state of an order changes with its buttons. `Ctrl+P` and `Ctrl+V` move
+a card within its column.
+
+The bar above a column divides the cards, for example into late (`█`), today (`▓`) and planned (`▒`); the bottom line has
+the numbers for the current column.
 
 ### Calendar and charts
 
@@ -249,7 +277,6 @@ user = jane
   left out; a button that still leads to one says so on the status line.
 - Viewing images, and formatting in texts: a formatted text that you change here becomes plain text.
 - Changing the definition of "Properties".
-- Changing the order of the cards within a column of a kanban board.
 
 ## Problems
 

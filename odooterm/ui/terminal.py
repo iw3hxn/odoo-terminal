@@ -174,6 +174,26 @@ class Terminal:
         curses.beep()
 
 
+class Part:
+    """Some columns of the screen, to draw in as if they were the whole screen."""
+
+    def __init__(self, term: Terminal, left: int, columns: int) -> None:
+        self.term, self.left, self.columns = term, left, columns
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return self.term.size[0], self.columns
+
+    def put(self, y: int, x: int, text: str, style: str = "text", limit: int | None = None) -> int:
+        room = self.columns - x
+        if x < 0 or room <= 0:
+            return x
+        return self.term.put(y, x + self.left, text, style, room if limit is None else min(limit, room)) - self.left
+
+    def fill(self, y: int, x: int, size: int, style: str = "text", char: str = " ") -> None:
+        self.put(y, x, char * max(0, size), style)
+
+
 class LineEdit:
     """One input line with a cursor, scrolling horizontally."""
 

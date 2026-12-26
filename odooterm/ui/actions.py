@@ -22,7 +22,6 @@ from .dialogs import Preview, expand_path
 if TYPE_CHECKING:
     from .app import App
 
-LIST_MODES = ("list", "kanban", "activity", "hierarchy")
 ANALYSIS = ("pivot", "graph")
 
 
@@ -145,6 +144,7 @@ class Actions:
         from .analysis import AnalysisScreen
         from .agenda import AgendaScreen
         from .kanban import KanbanScreen
+        from .activities import ActivityScreen
 
         keep = {key: value for key, value in (extra or {}).items()
                 if key in ("active_id", "active_ids", "active_model")}
@@ -171,6 +171,8 @@ class Actions:
             screen = AnalysisScreen(self.app, action)
         elif modes[0] == "calendar":
             screen = AgendaScreen(self.app, action)
+        elif modes[0] == "activity":
+            screen = ActivityScreen(self.app, action)
         else:
             board = KanbanScreen(self.app, action) if modes[0] == "kanban" and not dialog else None
             # cards without columns are easier to read as a list
@@ -183,17 +185,19 @@ class Actions:
     def other_views(self, screen, current: str) -> list[tuple[str, str]]:
         """The views to choose from with F11; everything can be shown as a list."""
         labels = {"list": tr("Lijst"), "kanban": tr("Kanban"), "calendar": tr("Agenda"), "pivot": tr("Draaitabel"),
-                  "graph": tr("Grafiek")}
+                  "graph": tr("Grafiek"), "activity": tr("Activiteiten")}
         return [(mode, label) for mode, label in labels.items()
                 if mode != current and (mode in screen.views or mode == "list")]
 
     def switch(self, screen, mode: str) -> None:
         """Show the same data in another view (F11)."""
+        from .activities import ActivityScreen
         from .agenda import AgendaScreen
         from .analysis import AnalysisScreen
         from .kanban import KanbanScreen
         from .list import ListScreen
-        kinds = {"kanban": KanbanScreen, "calendar": AgendaScreen, "pivot": AnalysisScreen, "graph": AnalysisScreen}
+        kinds = {"kanban": KanbanScreen, "calendar": AgendaScreen, "pivot": AnalysisScreen, "graph": AnalysisScreen,
+                 "activity": ActivityScreen}
         new = kinds.get(mode, ListScreen)(self.app, screen.action, search=screen.search)
         if mode in ANALYSIS:
             new.mode = mode

@@ -101,9 +101,9 @@ class Prompt(Dialog):
     """Ask for one line of text."""
 
     def __init__(self, title: str, label: str, text: str = "", *, secret: bool = False,
-                 check: Callable[[str], Any] | None = None) -> None:
+                 check: Callable[[str], Any] | None = None, mention: Callable[[], str] | None = None) -> None:
         super().__init__()
-        self.title, self.label, self.check = title, label, check
+        self.title, self.label, self.check, self.mention = title, label, check, mention
         self.edit = LineEdit(text, secret=secret, select=bool(text))
         self.error = ""
 
@@ -126,6 +126,14 @@ class Prompt(Dialog):
         else:
             self.error = ""
             self.edit.handle(key)
+            if key == "@" and self.mention and starts_word(self.edit.text, self.edit.position - 1):
+                for char in self.mention():
+                    self.edit.handle(char)
+
+
+def starts_word(text: str, position: int) -> bool:
+    """Whether a word begins here; the @ in an e-mail address does not mention anyone."""
+    return not text[:position].strip() or text[position - 1].isspace()
 
 
 def matches(needle: str, text: str) -> bool:
@@ -363,12 +371,15 @@ class Calendar(Dialog):
 class TextEditor(Dialog):
     """Edit or read multi-line text."""
 
-    def __init__(self, title: str, text: str = "", *, readonly: bool = False) -> None:
+    def __init__(self, title: str, text: str = "", *, readonly: bool = False, mention: Callable[[], str] | None = None) -> None:
         super().__init__()
         self.title, self.readonly = title, readonly
+        self.mention = mention  #: asks for the name to put after an @
         self.lines = text.split("\n")
         self.row = self.column = self.top = 0
         self.hint = tr("↑↓ PgUp/PgDn=Bladeren  Esc=Terug") if readonly else tr("F2=Klaar  Esc=Annuleren  ^K=Regel weg")
+        if mention:
+            self.hint = tr("F2=Klaar  Esc=Annuleren  @=Collega noemen")
 
     def _layout(self, size: int) -> list[tuple[int, int, str]]:
         """Screen lines as (line, start column, text), wrapped to the width."""
@@ -465,7 +476,9 @@ class TextEditor(Dialog):
         elif key == "TAB":
             self.lines[self.row], self.column = line[:column] + "    " + line[column:], column + 4
         elif len(key) == 1:
-            self.lines[self.row], self.column = line[:column] + key + line[column:], column + 1
+            if key == "@" and self.mention and starts_word(line, column):
+                key += self.mention()
+            self.lines[self.row], self.column = line[:column] + key + line[column:], column + len(key)
 
 
 class Preview(Dialog):

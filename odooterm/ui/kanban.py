@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,6 +11,7 @@ from ..i18n import Text, tr
 from ..record import Record
 from ..rpc import OdooError
 from ..values import X2MANY, clean, clip, pad, width, wrap
+from .bars import draw_bar
 from .list import GROUP_LIMIT, ListScreen, Row, decoration, row_names
 
 MOVABLE = ("char", "boolean", "integer", "selection", "many2one")  #: the same types as in the browser
@@ -30,6 +32,7 @@ class Lane:
     rows: list[Row] | None = None  #: ``None`` until the column has been on the screen
     index: int = 0
     top: int = 0
+    parts: dict[str, int] = field(default_factory=dict)  #: number of cards per value of the bar
 
 
 @dataclass
@@ -48,13 +51,20 @@ class KanbanScreen(ListScreen):
                 "kolom ernaast, M naar een kolom die u kiest. Spatie markeert kaarten: dan verplaatst u ze samen, "
                 "en gelden de opdrachten van F9 voor allemaal. - klapt een kolom in, + of Enter weer uit.\n"
                 "/ of F7 zoekt en filtert, F8 kiest het veld voor de kolommen, K wat er op de kaarten staat. "
-                "F6 maakt iets nieuws in deze kolom. L toont dezelfde gegevens als lijst, R ververst vanzelf.")
+                "^P en ^V verplaatsen de kaart binnen de kolom, F6 maakt iets nieuws in deze kolom. L toont dezelfde gegevens als lijst, R ververst vanzelf.")
 
     def __init__(self, app, action: dict, **options) -> None:
         super().__init__(app, action, **options)
         progress = self.root.find("progressbar")
         name = progress.get("sum_field") if progress is not None else None
         self.sum_field = name if name in self.metas else None
+        #: the field that divides the bar above a column, and a colour for each of its values
+        self.bar_field = progress.get("field") if progress is not None and progress.get("field") in self.metas else None
+        self.bar_colors: dict[str, str] = json.loads(progress.get("colors") or "{}") if self.bar_field else {}
+        if not self.handle_field and "sequence" in self.metas:
+            self.handle_field = "sequence"
+        if self.handle_field and self.handle_field not in self.fields:
+            self.fields[self.handle_field] = self._field_info(self.handle_field)
         self.lanes: list[Lane] = []
         self.lane = 0
         self.folds: dict[str, bool] = {}  #: columns the user folded or unfolded
@@ -71,6 +81,17 @@ class KanbanScreen(ListScreen):
     def can_move(self) -> bool:
         meta = self.metas.get(self.group, {})
         return meta.get("type") in MOVABLE and not meta.get("readonly") and self.root.flag("records_draggable", True)
+
+    @property
+    def can_order(self) -> bool:
+        return bool(self.handle_field) and self.root.flag("records_draggable", True) \
+            and (not self.orders or self.handle_field in dict(self.orders))
+
+    def _field_info(self, name: str) -> arch.FieldInfo:
+        """For a field that is not in the view."""
+        node = arch.parse("<field/>")
+        node.attrs = {"name": name}
+        return arch.field_info(node, self.metas[name])
 
     def _aggregates(self) -> list[str]:
         return [f"{self.sum_field}:sum"] if self.sum_field else []
@@ -96,12 +117,20 @@ class KanbanScreen(ListScreen):
                 lane.index = self._place(lane, chosen, before.index)
                 lane.top = before.top
             lanes.append(lane)
+        if self.bar_field:
+            bars = self.session.call(self.model, "read_progress_bar", domain, group,
+                                     {"field": self.bar_field, "colors": self.bar_colors}, context=self.call_context)
+            for lane in lanes:
+                lane.parts = bars.get(lane.key) or {}
         self.lanes, self.loaded = lanes, True
         self.total = sum(lane.count for lane in lanes)
         first = next((i for i, lane in enumerate(lanes) if not lane.folded), 0)
         self._enter_lane(next((i for i, lane in enumerate(lanes) if lane.key == here), first))
 
-    fetch = reload
+    def fetch(self) -> None:
+        if self.side:
+            self.panel.load(force=True)
+        self.reload()
 
     def _fill(self, lane: Lane, limit: int = GROUP_LIMIT) -> None:
         """Fetch the first cards of a column, or the next ones."""
@@ -162,11 +191,13 @@ class KanbanScreen(ListScreen):
         return result
 
     def prepare(self, height):
+        if self.side:
+            self.panel.load()
         if not self.loaded:
             self.reload()
-        self.heads = 3 if self.sum_field else 2
+        self.heads = 2 + bool(self.sum_field) + bool(self.bar_field)
         self.page = max(1, height - self.heads - 2)
-        columns = self.app.term.size[1]
+        columns = self.app.term.size[1] - self.side
         self.left = min(self.left, self.lane)
         while self.left < self.lane and self.lane not in [number for number, *_ in self._fit(self.left, columns)]:
             self.left += 1
@@ -220,7 +251,7 @@ class KanbanScreen(ListScreen):
             return f"{clean(column.label)}: {text.strip('()')}"
         return text
 
-    def draw(self, term, top, height):
+    def draw_rows(self, term, top, height):
         columns = term.size[1]
         if not self.lanes:
             term.put(top + 2, 5, tr("Geen gegevens gevonden."), "warn")
@@ -246,6 +277,8 @@ class KanbanScreen(ListScreen):
             if self.sum_field:
                 total = lane.data.get(f"{self.sum_field}:sum") or 0
                 term.put(top + 1, x + 1, pad(self.app.locale.number(total, 0), size - 1, right=True), "dim")
+            if self.bar_field:
+                draw_bar(term, rule - 1, x + 1, size - 1, lane.parts, self.bar_colors, lane.count)
             self._draw_cards(term, rule, bottom, x + 1, size - 1, lane, current)
         last, x, size = self.shape[-1]
         x += size
@@ -256,6 +289,8 @@ class KanbanScreen(ListScreen):
         if last < len(self.lanes) - 1:
             term.put(top, x, "»", "bright")
         text = f"{self.index + 1}/{self.lanes[self.lane].count}" if self.rows else ""
+        if legend := self._legend(self.lanes[self.lane]):
+            text = f"{legend}   {text}"
         if self.marked:
             text = tr("{number} gemarkeerd", number=len(self.marked)) + "   " + text
         term.put(bottom + 1, columns - width(text) - 1, text, "dim")
@@ -263,6 +298,10 @@ class KanbanScreen(ListScreen):
         name = self._cell(row.data, self.visible_columns()[0]) if row and row.kind == "record" else \
             self.lanes[self.lane].label
         term.put(bottom + 1, 1, clip(name, columns - width(text) - 4), "bright")
+
+    def _legend(self, lane: Lane) -> str:
+        labels = dict(self.metas[self.bar_field].get("selection") or []) if self.bar_field else {}
+        return "  ".join(f"{clean(labels.get(value, value))} {number}" for value, number in lane.parts.items() if number)
 
     def _draw_folded(self, term, top: int, bottom: int, x: int, lane: Lane, current: bool) -> None:
         """A folded column has its name from top to bottom, as in the browser."""
@@ -309,12 +348,16 @@ class KanbanScreen(ListScreen):
     # Keys
 
     def keys(self):
+        if self.on_panel:
+            return self.panel_keys()
         return [("Enter", tr("Openen")), *([("F6", tr("Nieuw"))] if self.can_create else []),
                 *([("< >", tr("Verplaatsen")), ("M", tr("Naar kolom"))] if self.can_move else []),
-                ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F9", tr("Acties")), ("L", tr("Lijst")),
+                *([("P", tr("Zoekpaneel"))] if self.panel else []), ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F9", tr("Acties")), ("L", tr("Lijst")),
                 ("F11", tr("Weergave")), ("F3", tr("Menu")), ("F12", tr("Terug"))]
 
     def handle(self, key):
+        if self.on_panel and self._handle_panel(key):
+            return
         row = self.current
         if key in ("LEFT", "RIGHT", "TAB", "BTAB"):
             self._to_lane(self.lane + (1 if key in ("RIGHT", "TAB") else -1))
@@ -339,7 +382,7 @@ class KanbanScreen(ListScreen):
             self.app.actions.switch(self, "list")
         elif key == "F8":
             self._changed(self.search.ask_group())
-        elif key in (" ", "F5", "F6", "F7", "F9", "F11", "/", "^N", "^E") or key.lower() in ("a", "k", "r", "x"):
+        elif key in (" ", "F5", "F6", "F7", "F9", "F11", "/", "^N", "^E", "^P", "^V") or key.lower() in ("a", "k", "p", "r", "x"):
             super().handle(key)
         elif len(key) == 1:
             self.app.say(tr("'{key}' is geen keuzecode. F1 geeft uitleg.", key=key), "warn")
@@ -398,9 +441,7 @@ class KanbanScreen(ListScreen):
             value = {"id": value[0], "display_name": value[1]} if value else False
         fields = dict(self.fields)
         if name not in fields:
-            node = arch.parse("<field/>")
-            node.attrs = {"name": name}
-            fields[name] = arch.field_info(node, self.metas[name])
+            fields[name] = self._field_info(name)
         try:
             for record_id in ids:
                 record = Record(self.session, self.model, fields, id=record_id, context=self.call_context,

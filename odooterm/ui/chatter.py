@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import base64
+import html
 from typing import Any
 
 from ..i18n import Text, tr
 from ..rpc import OdooError
 from ..values import clean, display, html_to_text, pad, text_to_html, width, wrap
-from .dialogs import Prompt, TextEditor, existing_file
-from .list import lookup
+from .dialogs import Lookup, Prompt, TextEditor, existing_file
+from .list import lookup, select_records
 from .screen import Screen
 
 
@@ -80,9 +81,20 @@ def _id(value: Any) -> Any:
     return value.get("id") if isinstance(value, dict) else value
 
 
+def schedule(app, model: str, record_id: int, kind: int | None = None) -> None:
+    """Open Odoo's window to plan an activity, possibly with the type already filled in."""
+    from .form import FormScreen
+    context = {"active_model": model, "active_id": record_id, "active_ids": [record_id]}
+    if kind:
+        context["default_activity_type_id"] = kind
+    action = {"name": tr("Activiteit plannen"), "views": [(False, "form")], "context": context}
+    app.push(FormScreen(app, "mail.activity.schedule", None, action=action, dialog=True))
+
+
 class ChatterScreen(Screen):
     help = (Text("F6 schrijft een notitie (alleen voor collega's), F7 verstuurt een bericht naar de "
-                 "volgers, F8 plant een activiteit. Enter op een activiteit rondt die af."))
+                 "volgers, F8 plant een activiteit. Enter op een activiteit rondt die af. "
+                 "Typ @ in de tekst om iemand te noemen; die krijgt dan bericht."))
 
     def __init__(self, app, model: str, record_id: int, title: str) -> None:
         super().__init__(app)
@@ -93,6 +105,8 @@ class ChatterScreen(Screen):
         self.activities: list[dict] = []
         self.more = False
         self.index = 0
+        self.mentioned: dict[int, str] = {}  #: partners picked after an @
+        self.found: dict[int, str] = {}
         self.reload()
 
     @property
@@ -186,24 +200,67 @@ class ChatterScreen(Screen):
 
     unsent = ""  #: text that was typed but not sent, because the user went back or sending failed
 
+    def _mention(self) -> str:
+        """Ask who to mention; the name goes after the @ and that person gets a message."""
+        person = self.app.dialog(Lookup(tr("Wie noemen?"), self._people, create=False))
+        if not person or person[0] == "clear":
+            return ""
+        if person[0] == "more":
+            rows = select_records(self.app, "res.partner", [], {}, tr("Wie noemen?"), text=person[1])
+            if not rows:
+                return ""
+            partner = rows[0]["id"]
+            name = self.session.call("res.partner", "read", [partner], ["name"])[0]["name"]
+        else:
+            partner, name = person[1], self.found[person[1]]
+        self.mentioned[partner] = clean(name).strip()
+        return self.mentioned[partner] + " "
+
+    def _people(self, text: str) -> list[tuple[int, str]]:
+        """Colleagues first, then the other contacts with their address: they get an e-mail."""
+        wanted = [["name", "ilike", text]] if text else []
+        colleagues = self.session.call("res.partner", "search_read", [["user_ids.share", "=", False], *wanted],
+                                       ["name"], limit=40, order="name")
+        others = self.session.call("res.partner", "search_read", [
+            ["id", "not in", [row["id"] for row in colleagues]], ["email", "!=", False], *wanted],
+            ["name", "email"], limit=20, order="name") if text else []
+        self.found = {row["id"]: clean(row["name"] or "").strip() for row in [*colleagues, *others] if row["name"]}
+        return [(row["id"], f"{clean(row['name'])}  <{clean(row['email'])}>" if "email" in row else clean(row["name"]))
+                for row in [*colleagues, *others] if row["name"]]
+
+    def _data(self, text: str, subtype: str) -> dict:
+        """What to post; only the people whose name is still in the text are mentioned."""
+        body, partners = text_to_html(text), []
+        links = {}
+        for partner, name in sorted(self.mentioned.items(), key=lambda pair: -len(pair[1])):
+            shown = html.escape(f"@{name}")
+            if shown in body:
+                partners.append(partner)
+                links[f"\0{partner}\0"] = (f'<a href="{self.session.url}/web#model=res.partner&amp;id={partner}" class="o_mail_redirect" '
+                                          f'data-oe-id="{partner}" data-oe-model="res.partner" target="_blank">{shown}</a>')
+                body = body.replace(shown, f"\0{partner}\0")
+        for mark, link in links.items():
+            body = body.replace(mark, link)
+        return {"body": body, "message_type": "comment", "subtype_xmlid": subtype, **({"partner_ids": partners} if partners else {})}
+
     def write(self, note: bool) -> None:
         title = tr("Notitie voor collega's") if note else tr("Bericht aan alle volgers")
-        text = self.app.dialog(TextEditor(title, self.unsent))
+        text = self.app.dialog(TextEditor(title, self.unsent, mention=self._mention))
         if not text or not text.strip():
             return
         self.unsent = text
-        data: dict = {"body": text_to_html(text), "message_type": "comment",
-                      "subtype_xmlid": "mail.mt_note" if note else "mail.mt_comment"}
+        data = self._data(text, "mail.mt_note" if note else "mail.mt_comment")
         if not note:
             names = [clean(f["partner_id"][1]) for f in self.session.call(
                 "mail.followers", "search_read", [["res_model", "=", self.model], ["res_id", "=", self.record_id]],
                 ["partner_id"]) if f["partner_id"]]
+            names += [name for name in (self.mentioned[i] for i in data.get("partner_ids", [])) if name not in names]
             question = tr("Dit bericht gaat naar:") + "\n" + "\n".join(names[:15]) if names else \
                 tr("Er zijn geen volgers; het bericht wordt alleen bewaard.")
             if not self.app.confirm(question + "\n\n" + tr("Versturen?"), tr("Versturen"), tr("Terug")):
                 return
         self.post(data)
-        self.unsent = ""
+        self.unsent, self.mentioned = "", {}
         self.app.say(tr("Notitie bewaard.") if note else tr("Bericht verstuurd."), "good")
         self.reload()
 
@@ -212,10 +269,7 @@ class ChatterScreen(Screen):
                                                     "post_data": data, "context": self.session.context})
 
     def schedule(self) -> None:
-        from .form import FormScreen
-        action = {"name": tr("Activiteit plannen"), "views": [(False, "form")],
-                  "context": {"active_model": self.model, "active_id": self.record_id, "active_ids": [self.record_id]}}
-        self.app.push(FormScreen(self.app, "mail.activity.schedule", None, action=action, dialog=True))
+        schedule(self.app, self.model, self.record_id)
 
     def finish_activity(self) -> None:
         activity = self.activities[min(self.index, len(self.activities) - 1)]
@@ -456,18 +510,19 @@ class ChatScreen(ChatterScreen):
 
     def handle(self, key):
         if key in ("ENTER", "F6") or (len(key) == 1 and key != " "):
-            text = self._typed(key) if len(key) == 1 else self.app.ask(tr("Bericht"), self.name, self.unsent)
+            text = self._typed(key if len(key) == 1 else "")
             if text and text.strip():
                 self.unsent = text
-                self.post({"body": text_to_html(text), "message_type": "comment", "subtype_xmlid": "mail.mt_comment"})
-                self.unsent = ""
+                self.post(self._data(text, "mail.mt_comment"))
+                self.unsent, self.mentioned = "", {}
                 self.reload()
         elif key not in ("F7", "F8", "F9"):
             super().handle(key)
 
     def _typed(self, first: str) -> str | None:
-        prompt = Prompt(tr("Bericht"), self.name)
-        prompt.edit.handle(first)
+        prompt = Prompt(tr("Bericht"), self.name, "" if first else self.unsent, mention=self._mention)
+        if first:
+            prompt.handle(first)
         return self.app.dialog(prompt)
 
 

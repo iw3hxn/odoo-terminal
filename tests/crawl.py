@@ -17,6 +17,7 @@ sys.path[:0] = [str(Path(__file__).parents[1]), str(Path(__file__).parent)]
 from harness import Driver
 
 from odooterm.rpc import Session
+from odooterm.ui.activities import ActivityScreen
 from odooterm.ui.agenda import AgendaScreen
 from odooterm.ui.kanban import KanbanScreen
 from odooterm.ui.analysis import AnalysisScreen
@@ -77,6 +78,16 @@ def main() -> int:
                 attempt(f"{where} {keys}", lambda: driver.send(*keys))
         if isinstance(screen, KanbanScreen):
             attempt(f"{where} columns", lambda: driver.send("END", "HOME", *["RIGHT", "PGDN"] * 8, "-", "LEFT", "RIGHT", "+", " ", " "))
+        if isinstance(screen, ListScreen) and screen.panel:
+            attempt(f"{where} panel", lambda: driver.send("P", *["DOWN", "RIGHT"] * 4, " ", "ESC"))
+        if isinstance(screen, ListScreen) and "activity" in screen.views and not screen.dialog:
+            depth = len(app.stack)
+            attempt(f"{where} activities", lambda: driver.do(lambda: app.push(ActivityScreen(app, screen.action, search=screen.search))))
+            for size in ((80, 24), (150, 45), (60, 20)):
+                driver.term.resize(*size)
+                attempt(f"{where} activities {size}", lambda: driver.send("IDLE", "RIGHT", "DOWN", "END", "RIGHT", "LEFT"))
+            driver.term.resize(80, 24)
+            del app.stack[depth:]
         if isinstance(screen, AnalysisScreen):
             if screen.mode == "pivot":
                 attempt(f"{where} G", lambda: driver.send("g"))

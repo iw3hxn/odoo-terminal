@@ -12,6 +12,7 @@ from ..record import Invalid, Lines, Record
 from ..rpc import OdooError, ServerError
 from ..values import NUMERIC, InputError, clean, clip, html_to_text, leader, pad, width, wrap
 from .fieldedit import LINE_TYPES, FieldEditor, is_tags
+from .fieldtools import field_actions, set_default, translate
 from .grid import GridMixin
 from .screen import Screen
 from .terminal import LineEdit
@@ -37,7 +38,8 @@ class Cell:
 class FormScreen(FieldEditor, GridMixin, Screen):
     help = (Text("Typ direct in een veld; Enter of Tab bevestigt en gaat verder, Esc maakt de invoer "
                  "ongedaan. F4 zoekt op of toont keuzes, spatie zet een vinkje, Del maakt leeg, ^O opent "
-                 "het gekoppelde record.\nPgUp/PgDn wisselt van tabblad. F9 toont alle opdrachten. Ins "
+                 "het gekoppelde record.\nPgUp/PgDn wisselt van tabblad. F9 toont alle opdrachten, ook om "
+                 "het veld te vertalen of de waarde als standaard te bewaren. Ins "
                  "voegt een sectie of notitie toe.\n\nDATUMS: v=vandaag, +7=over een week, 25=de 25e, "
                  "2512=25 december.\nGETALLEN: u mag rekenen, bijvoorbeeld 12*1,21.\n\nREGELS: F6 voegt een "
                  "regel toe, Del verwijdert, ^O opent de details, ^P en ^V verplaatsen de regel omhoog "
@@ -832,6 +834,9 @@ class FormScreen(FieldEditor, GridMixin, Screen):
         section(tr("Gekoppeld"), [(("press", b.node), self.button_text(b, names)) for b in self.form.stats
                               if not self._hidden(b, names)])
         section(tr("Regels"), self.line_actions())
+        cell = self.focused
+        if cell is not None and cell.kind == "field" and not self.settings:
+            section(clean(cell.item.info.meta.get("string") or cell.item.info.name), field_actions(self, cell.item.info, cell.readonly))
         if record.id and not self.dialog:
             section(tr("Afdrukken"), [(("run", a), clean(a["name"])) for a in self.toolbar.get("print") or []])
             section(tr("Acties"), [(("run", a), clean(a["name"])) for a in self.toolbar.get("action") or []])
@@ -868,12 +873,17 @@ class FormScreen(FieldEditor, GridMixin, Screen):
         if kind == "leave":
             self.app.pop(force=True)
             return
-        if record.dirty and not self.save():
+        if kind == "default":
+            set_default(self, choice[1])
+            return
+        if (record.dirty or not record.id) and not self.save():
             return
         ids = [record.id]
         if kind == "run":
             self.app.actions.run(choice[1]["id"], {**self.context, "active_model": self.model,
                                                    "active_id": record.id, "active_ids": ids})
+        elif kind == "translate":
+            translate(self, choice[1])
         elif kind == "chatter":
             self.open_chatter()
         elif kind == "attachments":

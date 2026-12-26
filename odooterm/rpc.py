@@ -383,6 +383,14 @@ class Session:
                            **({"__fold": row["__fold"]} if "__fold" in row else {})})
         return result
 
+    def resequence(self, model: str, ids: list[int], field: str, offset: int, context: dict | None = None) -> None:
+        """Number the records from ``offset`` on, in this order."""
+        if self.major >= 19:
+            self.call(model, "web_resequence", ids, {field: {}}, field_name=field, offset=offset, context=context)
+        else:
+            self.jsonrpc("/web/dataset/resequence", {"model": model, "ids": ids, "field": field, "offset": offset,
+                                                     "context": {**self.context, **(context or {})}})
+
     def button(self, model: str, method: str, args: list, context: dict | None = None) -> Any:
         return self.jsonrpc(f"/web/dataset/call_button/{model}/{method}",
                             {"model": model, "method": method, "args": args,
@@ -442,6 +450,20 @@ class Session:
                 match = re.search(r'csrf_token:\s*"([^"]+)"', response.read().decode("utf-8", "replace"))
             self._token = match.group(1) if match else ""
         return self._token
+
+    def export(self, kind: str, options: dict) -> bytes:
+        """Let Odoo write records to a file of this ``kind`` (xlsx or csv)."""
+        context = {**self.context, **options.get("context", {})}
+        try:
+            return self.download(f"/web/export/{kind}", {"data": json.dumps({**options, "context": context}),
+                                                         "csrf_token": self._csrf()})[0]
+        except ConnectionFailed as exc:  # the reason is in the page with the error
+            page = exc.__cause__.read().decode("utf-8", "replace") if isinstance(exc.__cause__, urllib.error.HTTPError) else ""
+            found = re.search(r"\{.*\}", html.unescape(page), re.S)
+            try:
+                raise self._error(json.loads(found.group())) from exc
+            except (AttributeError, ValueError):
+                raise exc from None
 
     def report(self, action: dict, ids: list[int]) -> tuple[bytes, str]:
         """Let Odoo create a report. Returns (content, file name)."""

@@ -86,6 +86,7 @@ class App:
         self.load_locale()
         self.usable_actions, self.recent, self.debug = {}, [], False
         self.work, self.work_at = {}, None
+        self.export_format = "xlsx"
         self.reload_menus()
         self.stack = [MenuScreen(self)]
         if self.start_action:

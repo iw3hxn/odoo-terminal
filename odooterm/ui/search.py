@@ -13,6 +13,7 @@ from ..i18n import month as month_name, tr
 from ..values import SERVER_DATE, X2MANY, InputError, clean
 from .dialogs import Choice
 from .filters import FAVORITES, SearchDialog
+from .panel import Panel
 
 GRANULARITY = [("day", "dag"), ("week", "week"), ("month", "maand"), ("quarter", "kwartaal"), ("year", "jaar")]
 QUARTERS = {"first_quarter": 1, "second_quarter": 2, "third_quarter": 3, "fourth_quarter": 4}
@@ -25,6 +26,7 @@ class Facet:
     group: str  #: facets in the same group are combined with OR
     name: str = ""
     periods: list[str] = field(default_factory=list)  #: the choices of a date filter, named as in Odoo
+    values: list = field(default_factory=list)  #: the choices in the search panel
 
 
 class SearchState:
@@ -49,6 +51,9 @@ class SearchState:
         self.extra_context: dict = {}
         self.view_context: dict = {}  #: settings of a pivot table or graph, saved with a favourite
         self._defaults()
+        chosen = {part.name: self.context.get(f"searchpanel_default_{part.name}") for part in self.search.panel}
+        if any(chosen.values()):
+            Panel(self).choose(chosen)
 
     def names(self) -> dict:
         context = {**self.app.session.context, **self.context}
@@ -94,9 +99,12 @@ class SearchState:
         else:
             self.facets.append(self.field_facet(field, str(value), raw=value))
 
-    def domain(self) -> list:
+    def domain(self, *, panel: bool = True) -> list:
+        """What is searched for; ``panel=False`` leaves out the choices in the search panel."""
         groups: dict[str, list] = {}
         for facet in self.facets:
+            if not panel and facet.group.startswith("panel:"):
+                continue
             groups.setdefault(facet.group, []).append(facet.domain)
         return expr.join(self.base, *(expr.join(*domains, operator="|") if all(domains) else []
                                       for domains in groups.values()))

@@ -341,8 +341,9 @@ def test_export_and_import(driver, session, tmp_path):
     assert ids
     driver.send("F7", "=importtest", "ENTER")
     target = tmp_path / "uit.csv"
-    driver.send("^E", "^U", f"={target}", "ENTER")
-    assert "Importtest" in target.read_text(encoding="utf-8-sig")
+    driver.send("^E", "F6", "F8", "ENTER", "^U", f"={target}", "ENTER")  # CSV, with names that can be imported
+    lines = target.read_text(encoding="utf-8-sig").splitlines()
+    assert "Importtest" in lines[1] and "email" in lines[0] and len(lines) == 2
     session.call("res.partner", "unlink", ids)
 
 
@@ -1020,3 +1021,113 @@ def test_unsent_message_is_kept(driver, partners):
     driver.send("F7", "=half a letter", "F2", "ESC")  # goes back at the question whether to send it
     assert "half a letter" in driver.send("F6", "F2")  # the same text, now as a note
     assert driver.app.screen.unsent == ""
+
+
+def test_search_panel(driver, session):
+    screen = open_action(driver, "account.action_account_form")
+    driver.send("IDLE")
+    assert not screen.side and "P" in dict(screen.keys())
+    text = driver.send("P")
+    assert screen.on_panel and "(*)" in text and "│" in text
+    total = screen.total
+    driver.send("DOWN", " ")
+    assert screen.total == total  # space only selects
+    driver.send("ENTER")
+    assert not screen.on_panel and 0 < screen.total < total
+    driver.term.resize(130, 30)
+    assert "(*)" in driver.send("IDLE")  # room enough to show it always
+
+
+def test_export_of_linked_fields_and_templates(driver, session, partners, tmp_path):
+    session.call("ir.exports", "unlink", session.call("ir.exports", "search", [["name", "=", "Testsjabloon"]]))
+    country = session.call("res.country", "search", [["code", "=", "NL"]])
+    session.call("res.partner", "write", partners, {"country_id": country[0]})
+    screen = open_action(driver, "contacts.action_contacts")
+    screen.marked = dict.fromkeys(partners[:2])
+    target = tmp_path / "uit.csv"
+    driver.send("^E", "=land", "RIGHT", "DOWN", " ", "F4", "=bewaren", "ENTER", "=Testsjabloon", "ENTER",
+                "F6", "ENTER", "^U", f"={target}", "ENTER")
+    assert len(target.read_text(encoding="utf-8-sig").splitlines()) == 3  # the heading and the two marked lines
+    saved = session.call("ir.exports", "search_read", [["name", "=", "Testsjabloon"]], ["export_fields"])
+    assert len(saved) == 1 and saved[0]["export_fields"]
+    session.call("ir.exports", "unlink", [saved[0]["id"]])
+    target = tmp_path / "uit.xlsx"
+    driver.send("^E", "F6", "ENTER", "^U", f"={target}", "ENTER")
+    assert target.read_bytes().startswith(b"PK")
+
+
+def test_mention_someone(driver, session, partners):
+    from odooterm.ui.chatter import ChatterScreen
+    driver.app.push(ChatterScreen(driver.app, "res.partner", partners[0], "Test"))
+    driver.send("F6", "=Hallo @", "=Marc Demo", "ENTER", "=kijk naar a@b.nl", "F2")
+    message = session.call("mail.message", "search_read", [["model", "=", "res.partner"], ["res_id", "=", partners[0]],
+                                                           ["message_type", "=", "comment"]], ["body", "partner_ids"], limit=1)[0]
+    name = session.call("res.partner", "read", message["partner_ids"], ["name"])
+    assert [row["name"] for row in name] == ["Marc Demo"] and "@Marc Demo</a> kijk naar a@b.nl" in message["body"]
+
+
+def test_order_of_lines(driver, session):
+    screen = open_action(driver, "crm.crm_stage_action")
+    driver.send("IDLE")
+    before = [row.data["id"] for row in screen.rows]
+    driver.send("^V")
+    assert [row.data["id"] for row in screen.rows] == [before[1], before[0], *before[2:]] and screen.index == 1
+    assert not driver.app.status
+    driver.send("^P")
+    assert [row.data["id"] for row in screen.rows] == before and screen.index == 0
+    screen = open_action(driver, "contacts.action_contacts")
+    assert "niet" in driver.send("IDLE", "^V") and not screen.can_order
+
+
+def test_kanban_order_and_bar(driver, session):
+    screen = open_action(driver, "project.action_view_all_task")
+    driver.do(lambda: driver.app.actions.switch(screen, "kanban"))
+    screen = driver.app.screen
+    text = driver.send("IDLE")
+    assert screen.bar_field == "state" and "░" in text
+    ids = [row.data["id"] for row in screen.rows[:2]]
+    driver.send("^V")
+    assert [row.data["id"] for row in screen.rows[:2]] == ids[::-1] and screen.index == 1
+    driver.send("^P")
+    assert [row.data["id"] for row in screen.rows[:2]] == ids and screen.index == 0
+
+
+def test_activity_overview(driver, session, board):
+    lead = board[2]
+    kind = session.call("mail.activity.type", "search_read", [["res_model", "=", False]], ["name"], limit=1)[0]
+    values = {"res_model_id": session.call("ir.model", "search", [["model", "=", "crm.lead"]])[0], "res_id": lead,
+              "activity_type_id": kind["id"], "date_deadline": "2020-01-02"}
+    session.call("mail.activity", "create", [values, {**values, "date_deadline": "2090-01-02"}])
+    driver.send("F11", "=activiteiten", "ENTER")
+    screen = driver.app.screen
+    assert type(screen).__name__ == "ActivityScreen" and [row["id"] for row in screen.rows] == [lead]
+    text = driver.send("RIGHT")
+    assert "(2)" in text and "█" in text and "▒" in text
+    driver.send("ENTER", "ENTER", "=afronden", "ENTER", "ENTER")
+    driver.send("F12")
+    assert "(2)" not in driver.send("IDLE") and "2090" in driver.send("IDLE")
+    driver.send("F8")
+    assert driver.app.screen.record.data["activity_type_id"]["id"] == kind["id"]
+
+
+def test_translate_and_default_value(driver, session):
+    from odooterm.ui.form import FormScreen
+    stage = session.call("crm.stage", "create", {"name": "Proeffase", "sequence": 999})
+    languages = session.call("res.lang", "get_installed")
+    try:
+        driver.app.push(FormScreen(driver.app, "crm.stage", stage))
+        driver.send("IDLE")
+        form = driver.app.screen
+        form.focus = next(c.item for c in form.cells if c.kind == "field" and c.item.info.name == "name")
+        if len(languages) > 1:
+            driver.send("F9", "=vertalen", "ENTER", "=english", "ENTER", "^U", "=Trial stage", "ENTER", "ESC")
+            terms = session.call("crm.stage", "get_field_translations", [stage], "name")[0]
+            assert {t["lang"]: t["value"] for t in terms}["en_US"] == "Trial stage"
+        find = lambda: session.call("ir.default", "search_read", [["field_id.model", "=", "crm.stage"], ["field_id.name", "=", "name"]],
+                                    ["json_value", "user_id"])
+        driver.send("F9", "=standaardw", "ENTER", "=alleen", "ENTER")
+        assert [row["user_id"][0] for row in find()] == [session.uid]
+        driver.send("F9", "=standaardw", "ENTER", "=wissen", "ENTER")
+        assert not find()
+    finally:
+        session.call("crm.stage", "unlink", [stage])
