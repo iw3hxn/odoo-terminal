@@ -5,12 +5,16 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import unquote
 
 from ..i18n import month as month_name, Text, tr
 from ..preview import fit
 from ..values import SERVER_DATE, InputError, clean, clip, pad, server_date, width, wrap
 from .terminal import LineEdit, Terminal
+
+if TYPE_CHECKING:
+    from .attach import Attachments
 
 
 class Dialog:
@@ -101,9 +105,12 @@ class Prompt(Dialog):
     """Ask for one line of text."""
 
     def __init__(self, title: str, label: str, text: str = "", *, secret: bool = False,
-                 check: Callable[[str], Any] | None = None, mention: Callable[[], str] | None = None) -> None:
+                 check: Callable[[str], Any] | None = None, mention: Callable[[], str] | None = None,
+                 files: "Attachments | None" = None) -> None:
         super().__init__()
-        self.title, self.label, self.check, self.mention = title, label, check, mention
+        self.title, self.label, self.check, self.mention, self.files = title, label, check, mention, files
+        if files is not None:
+            self.hint = tr("Enter=Versturen  @=Collega noemen  F6=Bijlage  Esc=Terug")
         self.edit = LineEdit(text, secret=secret, select=bool(text))
         self.error = ""
 
@@ -112,7 +119,10 @@ class Prompt(Dialog):
         y, x, height, size = self.frame(term, len(lines) + 3, 60)
         for index, line in enumerate(lines):
             term.put(y + index, x, line, "text", size)
-        term.put(y + len(lines) + 1, x, self.error, "error", size)
+        if self.error:
+            term.put(y + len(lines) + 1, x, self.error, "error", size)
+        elif self.files:
+            term.put(y + len(lines) + 1, x, clip(self.files.text, size), "dim", size)
         self.edit.draw(term, y + len(lines), x, size)
 
     def handle(self, key: str) -> None:
@@ -123,6 +133,8 @@ class Prompt(Dialog):
                 self.error = str(exc)
         elif key in ("ESC", "F12", "F3"):
             self.finish(None)
+        elif key == "F6" and self.files is not None:
+            self.files.change()
         else:
             self.error = ""
             self.edit.handle(key)
@@ -371,15 +383,18 @@ class Calendar(Dialog):
 class TextEditor(Dialog):
     """Edit or read multi-line text."""
 
-    def __init__(self, title: str, text: str = "", *, readonly: bool = False, mention: Callable[[], str] | None = None) -> None:
+    def __init__(self, title: str, text: str = "", *, readonly: bool = False, mention: Callable[[], str] | None = None,
+                 files: "Attachments | None" = None) -> None:
         super().__init__()
-        self.title, self.readonly = title, readonly
+        self.title, self.readonly, self.files = title, readonly, files
         self.mention = mention  #: asks for the name to put after an @
         self.lines = text.split("\n")
         self.row = self.column = self.top = 0
+        if mention:  # a message: go on where it ends
+            self.row, self.column = len(self.lines) - 1, len(self.lines[-1])
         self.hint = tr("↑↓ PgUp/PgDn=Bladeren  Esc=Terug") if readonly else tr("F2=Klaar  Esc=Annuleren  ^K=Regel weg")
         if mention:
-            self.hint = tr("F2=Klaar  Esc=Annuleren  @=Collega noemen")
+            self.hint = tr("F2=Klaar  @=Collega noemen  F6=Bijlage  Esc=Annuleren")
 
     def _layout(self, size: int) -> list[tuple[int, int, str]]:
         """Screen lines as (line, start column, text), wrapped to the width."""
@@ -399,6 +414,9 @@ class TextEditor(Dialog):
     def draw(self, term: Terminal) -> None:
         rows, columns = term.size
         y, x, height, size = self.frame(term, rows - 4, min(100, columns - 6))
+        if self.files:
+            height -= 1
+            term.put(y + height, x, clip(self.files.text, size), "dim", size)
         self.size, self.room = size - 1, height
         layout = self._layout(self.size)
         at = max(i for i, (n, start, _) in enumerate(layout) if n < self.row or (n == self.row and start <= self.column))
@@ -433,6 +451,8 @@ class TextEditor(Dialog):
                 self.finish(None)
         elif key == "F2":
             self.finish("\n".join(self.lines))
+        elif key == "F6" and self.files is not None:
+            self.files.change()
         elif key in ("UP", "DOWN", "PGUP", "PGDN"):
             self._vertical({"UP": -1, "DOWN": 1, "PGUP": -self.room, "PGDN": self.room}[key])
         else:
@@ -521,7 +541,13 @@ class Preview(Dialog):
 
 
 def expand_path(text: str) -> Path:
-    return Path(text.strip()).expanduser()
+    """The path that was typed, or that the terminal typed for a file that was dropped on it."""
+    text = text.strip()
+    if text.startswith("file://"):
+        text = unquote(text[7:])
+    elif len(text) > 1 and text[0] == text[-1] and text[0] in "'\"":
+        text = text[1:-1]
+    return Path(text).expanduser()
 
 
 def existing_file(text: str) -> Path | None:

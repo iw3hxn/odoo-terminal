@@ -890,7 +890,7 @@ def colleague(session):
     """Another user, with a conversation with the user of the tests."""
     from conftest import DB, URL
     from odooterm.rpc import Session
-    name = f"zz{os.getpid()}"
+    name = f"zz{dt.datetime.now().timestamp()}"
     group = "group_ids" if session.major >= 19 else "groups_id"
     user = session.call("res.users", "create", [{"name": "Zz Colleague", "login": name, "password": name + "!Aa1"}])[0]
     internal = session.call("res.users", "read", [session.uid], [group])[0][group]
@@ -929,6 +929,14 @@ def test_new_chat_message(driver, session, colleague):
     assert isinstance(app.screen, ChatScreen)
     write("Second")
     assert "Second" in driver.send("IDLE", "IDLE")  # an open conversation updates itself
+    assert "Antwoord aan Zz Colleague" not in driver.send("F9", "ENTER", "=An answer", "ENTER")
+    text = driver.send("IDLE")
+    assert "> Zz Colleague: Second" in text and "An answer" in text
+    parent = session.call("mail.message", "search_read", [["model", "=", "discuss.channel"], ["res_id", "=", channel]],
+                          ["parent_id"], limit=1)[0]["parent_id"]
+    assert parent and app.screen.messages[1]["id"] == parent[0]
+    driver.send("DOWN", "F9")
+    assert app.screen.message["id"] == parent[0]
     driver.send("F12", "F12", "IDLE")
     assert channel not in app.work["chats"]
 
@@ -1021,6 +1029,66 @@ def test_unsent_message_is_kept(driver, partners):
     driver.send("F7", "=half a letter", "F2", "ESC")  # goes back at the question whether to send it
     assert "half a letter" in driver.send("F6", "F2")  # the same text, now as a note
     assert driver.app.screen.unsent == ""
+
+
+def test_attach_answer_edit_and_delete(driver, session, partners, tmp_path):
+    from odooterm.ui.chatter import ChatterScreen
+    first, second = tmp_path / "een brief.txt", tmp_path / "twee.txt"
+    first.write_text("een")
+    second.write_text("twee")
+    driver.app.push(ChatterScreen(driver.app, "res.partner", partners[0], "Test"))
+    read = lambda: session.call("mail.message", "search_read", [["model", "=", "res.partner"], ["res_id", "=", partners[0]],
+                                                                 ["message_type", "=", "comment"]],
+                                ["body", "attachment_ids", "partner_ids", "subtype_id"])
+    # paths as a terminal types them for a file that is dropped on it
+    text = driver.send("F6", "=Zie @", "=Marc Demo", "ENTER", "F6", f"='{first}'", "ENTER", "F6", "ENTER", f"=file://{second}",
+                       "ENTER", "F2")
+    assert "een brief.txt, twee.txt" in text and not driver.app.screen.files
+    note = read()[0]
+    names = session.call("ir.attachment", "search_read", [["res_model", "=", "res.partner"], ["res_id", "=", partners[0]]], ["name"])
+    assert len(note["attachment_ids"]) == 2 and {row["name"] for row in names} == {"een brief.txt", "twee.txt"}
+    text = driver.send("ENTER", "=wijz", "ENTER", "END", "=en meer", "F6", "=twee", "ENTER", "F2")
+    changed = read()[0]
+    assert "(bewerkt)" in text and "en meer" in changed["body"] and "data-oe-id" in changed["body"]
+    assert len(changed["attachment_ids"]) == 1 and changed["partner_ids"] == note["partner_ids"]
+    driver.send("ENTER", "=beantw", "ENTER", "=mijn antwoord", "F2")
+    answer = read()[0]
+    assert "mijn antwoord" in answer["body"] and answer["subtype_id"] == note["subtype_id"]  # a note gets a note
+    driver.send("DOWN", "ENTER", "=verwijd", "ENTER", "RIGHT", "ENTER")
+    assert driver.app.screen.message["id"] == note["id"] and driver.app.screen.message["empty"]
+    assert not read()[1]["attachment_ids"] and "Zie" not in read()[1]["body"]
+    items = driver.send("ENTER")
+    assert "Wijzigen" not in items
+
+
+def test_answer_mentions_the_author(driver, session, partners, colleague):
+    from odooterm.ui.chatter import ChatterScreen
+    colleague.jsonrpc("/mail/message/post", {"thread_model": "res.partner", "thread_id": partners[0], "context": {}, "post_data": {
+        "body": "<p>Can you call?</p>", "message_type": "comment", "subtype_xmlid": "mail.mt_note"}})
+    driver.app.push(ChatterScreen(driver.app, "res.partner", partners[0], "Test"))
+    driver.send("ENTER", "ENTER", "=done", "F2")
+    message = driver.app.screen.messages[0]
+    assert message["text"] == "@Zz Colleague done"
+    assert session.call("mail.message", "read", [message["id"]], ["partner_ids"])[0]["partner_ids"] == [colleague.info["partner_id"]]
+
+
+def test_long_message_scrolls(driver, session, partners):
+    from odooterm.ui.chatter import ChatterScreen
+    for text in ("oud", "<br/>".join(f"regel {n}" for n in range(40)), "nieuw"):
+        session.jsonrpc("/mail/message/post", {"thread_model": "res.partner", "thread_id": partners[0], "context": session.context,
+                                               "post_data": {"body": f"<p>{text}</p>", "message_type": "comment",
+                                                             "subtype_xmlid": "mail.mt_note"}})
+    driver.app.push(ChatterScreen(driver.app, "res.partner", partners[0], "Test"))
+    screen = driver.app.screen
+    driver.send("IDLE")
+    driver.send("DOWN")
+    assert screen.index == 1 and "regel 39" not in driver.send("DOWN") and screen.index == 1
+    text = driver.send(*["DOWN"] * 40)
+    assert "oud" in text and screen.index > 1
+    driver.send(*["UP"] * 60)
+    assert screen.index == 0 and screen.top == 0
+    driver.send(*["PGDN"] * 6)
+    assert screen.index == len(screen.messages) - 1
 
 
 def test_search_panel(driver, session):

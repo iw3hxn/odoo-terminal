@@ -48,17 +48,20 @@ be installed on the server.
 
 You need Linux with Python 3.11 or newer. No other Python packages are required.
 
-Run it from this folder:
-
 ```bash
-python3 -m odooterm
+pipx install git+https://github.com/mgielissen/odoo-terminal
+odoo-term
 ```
 
-Or install it, so that `odoo-term` works everywhere:
+With [uv](https://docs.astral.sh/uv/) it is `uv tool install git+https://github.com/mgielissen/odoo-terminal`. For a newer
+version later: `pipx upgrade odooterm` or `uv tool upgrade odooterm`.
+
+Without installing, run it from a copy of this repository:
 
 ```bash
-uv tool install .        # or: pipx install .
-odoo-term
+git clone https://github.com/mgielissen/odoo-terminal
+cd odoo-terminal
+python3 -m odooterm
 ```
 
 Optional: `pdftotext` (package `poppler-utils`) for the print preview of PDFs, and `lp` (CUPS) to print.
@@ -190,7 +193,11 @@ The main menu shows your activities (late, today, planned) and new messages. `2 
 messages, on every screen, and a line at the bottom tells who wrote. `Ctrl+D` lists it all and opens what you choose. The
 program looks for news every half a minute while you are not typing; an open conversation does so every five seconds.
 
-Type `@` at the start of a word in a note, message or chat to mention someone; that person is notified.
+Type `@` at the start of a word in a note, message or chat to mention someone; that person is notified. `F6` in the same
+window adds a file, and again to take it away; the files are sent together with the text.
+
+`↑` `↓` selects a message. Enter (`F9` in a chat and in the inbox) answers it, opens its attachments, or edits or deletes a
+message of your own. An answer in a chat shows what it is about; an answer to a message on a record mentions its author.
 
 `F11` shows many lists, such as leads, orders and tasks, as an activity overview: a line per record, a column per type of
 activity and the first date in each cell. Enter on a cell opens the activities to complete them and `F8` plans a new one.

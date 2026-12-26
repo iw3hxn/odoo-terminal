@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,9 +8,22 @@ version = "0.1.0"
 description = "Old-school ERP: use Odoo 18, 19 and 20 CE from a Linux terminal"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{name = "Mario Gielissen"}]
 dependencies = []
+keywords = ["odoo", "erp", "terminal", "curses", "tui"]
+classifiers = [
+    "Environment :: Console :: Curses",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business",
+]
+
+[project.urls]
+Homepage = "https://github.com/mgielissen/odoo-terminal"
+Issues = "https://github.com/mgielissen/odoo-terminal/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
