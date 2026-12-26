@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from ..i18n import month as month_name, Text, tr
 from ..preview import fit
-from ..values import SERVER_DATE, InputError, clean, clip, pad, width, wrap
+from ..values import SERVER_DATE, InputError, clean, clip, pad, server_date, width, wrap
 from .terminal import LineEdit, Terminal
 
 
@@ -338,7 +338,7 @@ class Calendar(Dialog):
     def __init__(self, value: str | None, today: dt.date) -> None:
         super().__init__()
         self.today = today
-        self.day = dt.datetime.strptime(value[:10], SERVER_DATE).date() if value else today
+        self.day = server_date(value) if value else today
 
     def draw(self, term: Terminal) -> None:
         y, x, _, size = self.frame(term, 9, 42)

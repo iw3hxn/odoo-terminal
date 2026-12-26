@@ -66,3 +66,10 @@ def test_html():
 def test_wrap_wide_character_in_one_position():
     from odooterm.values import wrap
     assert "".join(wrap("\u4e2d\u6587", 1)) == "\u4e2d\u6587"
+
+
+def test_the_first_year():
+    """Odoo sends it without zeros in some reports."""
+    assert NL.date("1-01-01").startswith("01-01-") and NL.datetime("1-01-01 00:00:00")
+    west = Locale({"date_format": "%Y-%m-%d", "time_format": "%H:%M:%S"}, "America/New_York")
+    assert west.datetime("1-01-01 00:00:00").endswith("00:00")

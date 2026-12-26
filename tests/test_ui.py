@@ -336,7 +336,7 @@ def test_export_and_import(driver, session, tmp_path):
     source = tmp_path / "klanten.csv"
     source.write_text("name;email;city\nImporttest;imp@example.com;Utrecht\n", encoding="utf-8")
     open_action(driver, "base.action_partner_form")
-    driver.send("F9", "=import", "ENTER", f"={source}", "ENTER", "j")
+    driver.send("F9", "=import", "ENTER", f"={source}", "ENTER", "F2", "RIGHT", "ENTER")
     ids = session.call("res.partner", "search", [["name", "=", "Importtest"], ["city", "=", "Utrecht"]])
     assert ids
     driver.send("F7", "=importtest", "ENTER")
@@ -1131,3 +1131,132 @@ def test_translate_and_default_value(driver, session):
         assert not find()
     finally:
         session.call("crm.stage", "unlink", [stage])
+
+
+def test_change_cells_in_the_list(driver, session, partners):
+    session.call("res.partner", "write", partners, {"name": "Celtest"})
+    screen = open_action(driver, "contacts.action_contacts")
+    driver.send("F7", "=Celtest", "ENTER")
+    first, second = (row.data["id"] for row in screen.rows[:2])
+    read = lambda field: [row[field] for row in session.call("res.partner", "read", [first, second], [field])]
+    driver.send("e")
+    names = [column.name for column in screen.visible_columns()]
+    screen.editor.column = names.index("email")
+    assert "a@example.com" in driver.send("=a@example.com") and not read("email")[0]
+    driver.send("ENTER")
+    assert screen.editor.column > names.index("email") and not read("email")[0]  # not saved while on the line
+    screen.editor.column = names.index("phone")
+    driver.send("DOWN")
+    assert read("email") == ["a@example.com", False] and screen.index == 1
+    driver.send("=0612", "ESC", "ESC")  # forget the typed text, then stop
+    assert screen.editor is None and read("phone") == [False, False]
+    driver.send("e", "=weg@example.com", "ENTER", "ESC", "RIGHT", "ENTER")  # changed, forget it
+    assert screen.editor and not read("email")[1]
+    screen.editor.column = names.index("email")
+    driver.send("=blijft@example.com", "F5")  # another command comes after saving
+    assert read("email")[1] == "blijft@example.com" and screen.editor is None
+    driver.send("e", "=vraag@example.com", "UP")
+    screen.editor.column = names.index("phone")
+    driver.send("=0699")
+    driver.app.term.keys.extend(["ENTER"])  # closing the list asks what to do; the first choice saves
+    driver.do(driver.app.home)
+    assert "0699" in read("phone")[0] and driver.app.screen is not screen
+
+
+def test_new_lines_in_the_list(driver, session):
+    screen = open_action(driver, "crm.crm_lost_reason_action")
+    driver.send("e", "F6", "=Celreden een", "ENTER", "=Celreden twee", "ENTER", "ESC")
+    ids = session.call("crm.lost.reason", "search", [["name", "like", "Celreden"]])
+    count = session.call("crm.lost.reason", "search_count", [])
+    session.call("crm.lost.reason", "unlink", ids)
+    assert len(ids) == 2 and screen.editor is None and screen.total == count == len(screen.rows)
+
+
+def test_list_that_cannot_be_changed(driver):
+    screen = open_action(driver, "sale.action_orders")
+    if not screen.can_edit_cells:
+        assert "niet direct" in driver.send("e") and "E" not in dict(screen.keys())
+
+
+def test_import_with_a_trial(driver, session, tmp_path):
+    source = tmp_path / "relaties.csv"
+    source.write_text("Naam;Land;Labels;Extra\nProefimport 1;Nederland;Proeflabel;x\nProefimport 2;Nergensland;Proeflabel;y\n",
+                      encoding="utf-8")
+    open_action(driver, "contacts.action_contacts")
+    count = lambda: session.call("res.partner", "search_count", [["name", "like", "Proefimport"]])
+    driver.send("F9", "=import", "ENTER", f"={source}", "ENTER")
+    screen = driver.app.screen
+    if screen.columns[0].path != "name":  # the names of the fields are in another language
+        for column, path in zip(screen.columns, ("name", "country_id", "category_id", "")):
+            column.path = path
+    assert screen.lines == 2
+    text = driver.send("F2")
+    assert "Regel 3" in text and "Nergensland" in " ".join(screen.messages) and not count()
+    driver.send("DOWN", "DEL", "DOWN", "n", "F2", "RIGHT", "ENTER")
+    assert driver.app.screen is not screen and "2 records" in driver.app.status and count() == 2
+    session.call("res.partner", "unlink", session.call("res.partner", "search", [["name", "like", "Proefimport"]]))
+    session.call("res.partner.category", "unlink", session.call("res.partner.category", "search", [["name", "=", "Proeflabel"]]))
+
+
+def test_import_of_an_exported_excel_file(driver, session, partners, tmp_path):
+    screen = open_action(driver, "contacts.action_contacts")
+    screen.marked = dict.fromkeys(partners[:2])
+    target = tmp_path / "terug.xlsx"
+    driver.app.export_format = "xlsx"
+    driver.send("^E", "F8", "ENTER", "^U", f"={target}", "ENTER", "F9", "=import", "ENTER", f"={target}", "ENTER", "t")
+    assert driver.app.screen.lines == 2 and driver.app.screen.verdict[1] == "good"
+
+
+@pytest.fixture
+def scanned(session):
+    """Two products with a barcode."""
+    stamp = str(dt.datetime.now().timestamp()).replace(".", "")[-9:].zfill(9)
+    codes = [f"29{stamp}{number}{number}" for number in (1, 2)]
+    ids = [session.call("product.product", "create", {"name": f"Scan {code}", "barcode": code, "is_storable": True}) for code in codes]
+    yield codes, ids
+    session.call("product.product", "write", ids, {"barcode": False, "active": False})
+
+
+def test_scan_products_on_an_order(driver, session, scanned):
+    from odooterm.ui.form import FormScreen
+    codes, ids = scanned
+    partner = session.call("res.partner", "search", [["is_company", "=", True]], limit=1)[0]
+    order = session.call("sale.order", "create", {"partner_id": partner})
+    driver.app.push(FormScreen(driver.app, "sale.order", order))
+    driver.send("IDLE")
+    driver.shown.clear()
+    driver.send("^X", f"={codes[0]}", "ENTER", f"={codes[1]}", "TAB", f"=(01)0{codes[0]}(10)LOT", "ENTER", "=bestaatniet", "ENTER", "ESC", "F2")
+    lines = session.call("sale.order.line", "search_read", [["order_id", "=", order]], ["product_id", "product_uom_qty"])
+    assert {line["product_id"][0]: line["product_uom_qty"] for line in lines} == {ids[0]: 2, ids[1]: 1}
+    session.call("sale.order", "unlink", [order])
+
+
+def test_scan_a_receipt(driver, session, scanned):
+    codes, ids = scanned
+    kind = session.call("stock.picking.type", "search_read", [["code", "=", "incoming"]], ["default_location_dest_id"], limit=1)[0]
+    places = {"location_id": session.call("stock.location", "search", [["usage", "=", "supplier"]], limit=1)[0],
+              "location_dest_id": kind["default_location_dest_id"][0]}
+    move = {"product_id": ids[0], "product_uom_qty": 5, **places, **({"name": "Scan"} if session.major < 19 else {})}
+    receipt = session.call("stock.picking", "create", {"picking_type_id": kind["id"], **places, "move_ids": [[0, 0, move]]})
+    session.call("stock.picking", "action_confirm", [receipt])
+    driver.send("^X", f"={session.call('stock.picking', 'read', [receipt], ['name'])[0]['name']}", "ENTER")
+    assert driver.app.screen.model == "stock.picking" and driver.app.screen.record.id == receipt
+    driver.send("IDLE")
+    # the second product was not expected, so there is a question first
+    driver.send("^X", f"={codes[0]}", "ENTER", f"={codes[0]}", "ENTER", f"={codes[1]}", "ENTER", "ENTER", "ESC", "F2")
+    moves = session.call("stock.move", "search_read", [["picking_id", "=", receipt]], ["product_id", "quantity", "picked"])
+    assert [(m["product_id"][0], m["quantity"], m["picked"]) for m in moves] == [(ids[0], 2, True)]
+    session.call("stock.picking", "action_cancel", [receipt])
+
+
+def test_scan_opens_a_product(driver, scanned):
+    codes, ids = scanned
+    driver.send("^X", f"={codes[1]}", "ENTER")
+    assert driver.app.screen.model == "product.product" and driver.app.screen.record.id == ids[1]
+
+
+def test_forms_of_a_barcode():
+    from odooterm.ui.scanner import variants
+    assert "5412345000013" in variants("(01)05412345000013(10)LOT") and "5412345000013" in variants("]C10105412345000013")
+    assert "012345678905" in variants("0012345678905") and "0012345678905" in variants("012345678905")
+    assert variants("wh/in/1") == ["wh/in/1", "WH/IN/1"]

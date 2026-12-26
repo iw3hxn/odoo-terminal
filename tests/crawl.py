@@ -80,6 +80,8 @@ def main() -> int:
             attempt(f"{where} columns", lambda: driver.send("END", "HOME", *["RIGHT", "PGDN"] * 8, "-", "LEFT", "RIGHT", "+", " ", " "))
         if isinstance(screen, ListScreen) and screen.panel:
             attempt(f"{where} panel", lambda: driver.send("P", *["DOWN", "RIGHT"] * 4, " ", "ESC"))
+        if isinstance(screen, ListScreen) and screen.can_edit_cells:
+            attempt(f"{where} cells", lambda: driver.send("E", *["TAB"] * 6, "RIGHT", "DOWN", "UP", "BTAB", "ESC"))
         if isinstance(screen, ListScreen) and "activity" in screen.views and not screen.dialog:
             depth = len(app.stack)
             attempt(f"{where} activities", lambda: driver.do(lambda: app.push(ActivityScreen(app, screen.action, search=screen.search))))

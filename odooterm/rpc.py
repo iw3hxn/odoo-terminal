@@ -451,6 +451,19 @@ class Session:
             self._token = match.group(1) if match else ""
         return self._token
 
+    def upload(self, path: str, values: dict, name: str, content: bytes, kind: str) -> None:
+        """Send a file the way a form in the browser does."""
+        boundary = uuid.uuid4().hex
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+                 for key, value in {"csrf_token": self._csrf(), **values}.items()]
+        safe = re.sub(r'[\r\n"\\]', "_", name)
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="ufile"; filename="{safe}"\r\nContent-Type: {kind}\r\n\r\n')
+        body = "".join(parts).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        request = urllib.request.Request(self.url + path, data=body, headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}"})
+        with self._open(request) as response:
+            response.read()
+
     def export(self, kind: str, options: dict) -> bytes:
         """Let Odoo write records to a file of this ``kind`` (xlsx or csv)."""
         context = {**self.context, **options.get("context", {})}

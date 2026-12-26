@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import arch, expr
 from ..i18n import Text, tr
@@ -18,6 +16,9 @@ from .export import export
 from .panel import SIDE, WIDE, Panel
 from .screen import LiveScreen
 from .search import SearchState
+
+if TYPE_CHECKING:
+    from .rowedit import RowEditor
 from .terminal import Part
 
 OPTIONS = {"2": "Wijzigen", "3": "Kopiëren", "4": "Verwijderen", "5": "Tonen", "X": "Markeren"}
@@ -105,7 +106,8 @@ class ListScreen(LiveScreen):
     board = False  #: draw the kanban view as cards in columns
     help = (Text("Typ een keuzecode voor een regel en druk op Enter: 2=Wijzigen 3=Kopiëren 4=Verwijderen "
                  "5=Tonen X=Markeren. Na een code springt de cursor naar de volgende regel, zo zet u er "
-                 "snel meer. Enter zonder code opent de regel.\n/ of F7 zoekt en filtert, F8 groepeert. "
+                 "snel meer. Enter zonder code opent de regel. E wijzigt de cellen in de lijst zelf; de regel wordt "
+                 "bewaard zodra u hem verlaat.\n/ of F7 zoekt en filtert, F8 groepeert. "
                  "S of < en > gaat naar de kolomkoppen: ←→ kiest een kolom, Enter sorteert en nog eens "
                  "Enter draait de volgorde om.\n←→ schuift de kolommen, K kiest kolommen, ^E exporteert "
                  "naar Excel of CSV. P gaat naar het zoekpaneel en ^P en ^V verplaatsen de regel, in lijsten die dat "
@@ -160,6 +162,7 @@ class ListScreen(LiveScreen):
         self.can_multi_edit = self.can_edit and not select and self.root.flag("multi_edit")
         self.panel = Panel(self.search) if self.search.search.panel else None
         self.on_panel = False  #: the cursor is in the search panel
+        self.editor: RowEditor | None = None  #: the cells of a line are being changed
         self.heading: int | None = None  #: the column under the cursor while it is on the headings
         self.rows: list[Row] = []
         self.options: dict[int, str] = {}
@@ -200,9 +203,14 @@ class ListScreen(LiveScreen):
             and (not self.orders or self.orders[0][0] == self.handle_field)
 
     @property
+    def can_edit_cells(self) -> bool:
+        return not self.select and not self.board and self.mode == "list" and self.can_edit \
+            and bool(self.root.get("editable") or self.can_multi_edit)
+
+    @property
     def editing(self) -> bool:
         """On the headings and in the search panel Esc goes back to the lines instead of closing the list."""
-        return self.heading is not None or self.on_panel
+        return self.heading is not None or self.on_panel or self.editor is not None
 
     @property
     def side(self) -> int:
@@ -311,7 +319,7 @@ class ListScreen(LiveScreen):
         row.open = not row.open
 
     def resume(self) -> None:
-        if self.loaded:
+        if self.loaded and not self.editor:
             self.reload()
 
     def panel_keys(self) -> list[tuple[str, str]]:
@@ -323,6 +331,10 @@ class ListScreen(LiveScreen):
             return self.panel_keys()
         if self.heading is not None:
             return [("←→", tr("Kolom")), ("Enter", tr("Sorteren")), ("Esc", tr("Terug naar de regels"))]
+        if self.editor:
+            extra = [("F6", tr("Nieuwe regel"))] if self.editor.inline and self.can_create and not self.search.group_by else []
+            return [("Enter", tr("Wijzigen")), ("Tab", tr("Volgend vak")), ("↑↓", tr("Andere regel")), ("F4", tr("Opzoeken")), *extra,
+                    ("F2", tr("Opslaan")), ("Esc", tr("Klaar"))]
         if self.select:
             keys = [("Enter", tr("Kiezen")), ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F12", tr("Terug"))]
             return [(tr("Spatie"), tr("Markeren")), *keys] if self.multi else keys
@@ -333,6 +345,8 @@ class ListScreen(LiveScreen):
             keys.insert(1, ("F2", tr("Gemarkeerde wijzigen")))
         if self._other_modes():
             keys.append(("F11", tr("Weergave")))
+        if self.can_edit_cells:
+            keys.insert(2, ("E", tr("Cellen wijzigen")))
         if self.can_order:
             keys.insert(3, ("^P ^V", tr("Omhoog/omlaag")))
         if self.panel:
@@ -376,10 +390,13 @@ class ListScreen(LiveScreen):
         self.index = max(0, min(self.index, len(self.rows) - 1))
         self.top = max(0, min(max(self.index - room + 1, self.top), self.index))
         shown = self.rows[self.top:self.top + room]
-        cells = {id(row): self._cells(row, fields) for row in shown if row.kind == "record"}
+        cells = {id(row): self.editor.texts(fields) if self.editor and row is self.editor.row else self._cells(row, fields)
+                 for row in shown if row.kind == "record"}
         samples = list(cells.values())
         if self.sums:
             samples.append([self._sum_text(c) for c in fields])
+        if self.editor:  # room to type
+            samples.append(["x" * (10 if c.fixed else 18) if self.editor.editable(c) else "" for c in fields])
         for row in shown:
             if row.kind == "group":
                 samples.append([""] + [self._group_sum(row, c) for c in fields[1:]])
@@ -389,10 +406,11 @@ class ListScreen(LiveScreen):
 
         def fit():
             return fit_columns(labels, samples or [[""] * len(fields)], [c.fixed for c in fields], columns - 7, self.left)
-        if self.heading:
-            self.left = min(self.left, self.heading - 1)
+        focus = self.editor.column if self.editor else self.heading  # this column has to be on the screen
+        if focus:
+            self.left = min(self.left, focus - 1)
         sizes, more = fit()
-        while self.heading and self.left < self.heading - 1 and self.heading not in dict(sizes):
+        while focus and self.left < focus - 1 and focus not in dict(sizes):
             self.left += 1
             sizes, more = fit()
         if not self.select:
@@ -453,7 +471,7 @@ class ListScreen(LiveScreen):
         elif self.total:
             pages = -(-self.total // max(1, self.page))
             page = self.offset // max(1, self.page) + 1
-            first, last = self.offset + 1, self.offset + len(self.rows)
+            first, last = self.offset + 1, min(self.total, self.offset + len(self.rows))
             text = tr("{first}-{last} van {total}", first=first, last=last, total=self.total) + "   " + \
                 tr("Bladzijde {page} van {pages}", page=page, pages=pages)
             text += "" if last < self.total else "   " + tr("Einde")
@@ -508,11 +526,18 @@ class ListScreen(LiveScreen):
         names = row_names(data, self.metas, self.search.names())
         base = decoration(self.root, names) or "text"
         x = 5
-        if current:
+        editor = self.editor if self.editor and row is self.editor.row else None
+        if current and not editor:
             term.fill(y, x, sum(s + 1 for _, s in sizes) - 1, "cursor")
         for index, size in sizes:
             column = fields[index]
-            style = "cursor" if current else decoration(column.node, names) or base
+            here = editor is not None and index == editor.column
+            if here and editor.typing:
+                room = max(size, min(24, columns - x - 1)) if index == sizes[-1][0] else size
+                editor.typing.draw(term, y, x, room)
+                x += size + 1
+                continue
+            style = "cursor" if here or current and not editor else "field" if editor and editor.editable(column) else decoration(column.node, names) or base
             text = cells[id(row)][index]
             term.put(y, x, pad(("  " * row.level if index == 0 else "") + text, size, right=column.numeric), style)
             x += size + 1
@@ -523,6 +548,8 @@ class ListScreen(LiveScreen):
 
     def handle(self, key):
         if self.on_panel and self._handle_panel(key):
+            return
+        if self.editor and self.editor.handle(key):
             return
         row = self.current
         if self.heading is not None and self._handle_heading(key):
@@ -571,6 +598,8 @@ class ListScreen(LiveScreen):
             self.on_panel, self.heading = True, None
         elif key in ("^P", "^V") and not self.select:
             self._move_line(-1 if key == "^P" else 1)
+        elif key.lower() == "e" and not self.select:
+            self.start_editing()
         elif key.lower() == "k":
             self._choose_columns()
         elif key == "ENTER":
@@ -604,6 +633,28 @@ class ListScreen(LiveScreen):
             self.export()
         elif len(key) == 1:
             self.app.say(tr("'{key}' is geen keuzecode. F1 geeft uitleg.", key=key), "warn")
+
+    def start_editing(self) -> None:
+        """Change the cells of the list itself."""
+        from .rowedit import start
+        if not self.can_edit_cells:
+            self.app.say(tr("In deze lijst kunt u niet direct wijzigen; Enter opent de regel."), "warn")
+            return
+        self.options, self.heading = {}, None
+        self.editor = start(self)
+
+    def stop_editing(self) -> None:
+        editor, self.editor = self.editor, None
+        editor.drop()
+        if editor.saved:  # the totals and the order may be different now
+            self.fetch()
+
+    def idle(self) -> None:
+        if not self.editor:
+            super().idle()
+
+    def can_close(self) -> bool:
+        return self.editor is None or self.editor.may_leave()
 
     def _handle_panel(self, key: str) -> bool:
         """Keys in the search panel; ``False`` if the key is meant for the list."""
@@ -855,7 +906,7 @@ class ListScreen(LiveScreen):
                 general += [(("archive",), tr("Archiveren")), (("unarchive",), tr("Uit het archief halen"))]
             if self.can_delete:
                 general.append((("delete",), tr("Verwijderen")))
-        general += [(("export",), tr("Exporteren")), (("import",), tr("Importeren uit CSV")),
+        general += [(("export",), tr("Exporteren")), (("import",), tr("Importeren")),
                     (("refresh",), tr("Automatisch verversen"))]
         general += [(("move",), tr("Verplaatsen naar")), (("columns",), tr("Velden op de kaarten"))] if self.board else \
             [(("sort",), tr("Sorteren")), (("columns",), tr("Kolommen kiezen"))]
@@ -887,7 +938,7 @@ class ListScreen(LiveScreen):
         elif kind == "export":
             self.export()
         elif kind == "import":
-            self.import_csv()
+            self.import_file()
         elif kind == "multi":
             self.edit_marked()
         elif kind == "refresh":
@@ -921,32 +972,13 @@ class ListScreen(LiveScreen):
         export(self.app, self.model, self.search.domain(), [c.name for c in self.visible_columns()], ids=ids, context=context,
                group_by=[self.search.group_spec(group) for group in self.search.group_by], name=name)
 
-    def import_csv(self) -> None:
-        """Read records; the first line holds technical field names, as in Odoo's import."""
+    def import_file(self) -> None:
         from .dialogs import existing_file
-        path = self.app.ask(tr("Importeren"), tr("CSV-bestand met op regel 1 de technische veldnamen "
-                                             "(bijvoorbeeld name;email of id;name;country_id/id):"), check=existing_file)
-        if not path:
-            return
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        lines = [row for row in csv.reader(io.StringIO(text), delimiter=";" if text.split("\n")[0].count(";") else ",") if any(row)]
-        if len(lines) < 2:
-            self.app.say(tr("Het bestand bevat geen gegevens."), "error")
-            return
-        number, title, fields = len(lines) - 1, clean(self.title), ", ".join(lines[0])
-        if not self.app.confirm(tr("{number} regels importeren in '{title}'?\nVelden: {fields}", number=number, title=title, fields=fields)):
-            return
-        result = self.session.call(self.model, "load", lines[0], lines[1:], context=self.call_context)
-        errors = []
-        for message in result.get("messages") or []:
-            number = message["rows"]["from"] + 2 if message.get("rows") else 0
-            errors.append(clean(message.get("message", "")) + (" " + tr("(regel {number})", number=number) if number else ""))
-        if result.get("ids"):
-            number = len(result["ids"])
-            self.app.say(tr("{number} regels geïmporteerd.", number=number), "good")
-            self.reload()
-        if errors:
-            self.app.message("\n".join(errors[:50]), tr("Importeren") if result.get("ids") else tr("Niets geïmporteerd"))
+        from .importer import ImportScreen
+        path = self.app.ask(tr("Importeren"), tr("Excel- of CSV-bestand:"), check=existing_file)
+        if path:
+            context = {key: value for key, value in self.call_context.items() if key != "bin_size"}  # Odoo has to read the file
+            self.app.push(ImportScreen(self.app, self.model, clean(self.title), path, context))
 
 
 def select_records(app, model: str, domain: list, context: dict, title: str, *, multi: bool = False,

@@ -13,7 +13,7 @@ from ..arch import FieldInfo
 from ..i18n import tr
 from ..record import Lines, Record
 from ..rpc import OdooError
-from ..values import X2MANY, InputError, clean, display, edit_text, html_to_text, label_of, parse, text_to_html
+from ..values import NUMERIC, X2MANY, InputError, clean, display, edit_text, html_to_text, label_of, parse, text_to_html
 from .dialogs import Calendar, Choice, TextEditor, existing_file
 from .list import lookup, select_records
 
@@ -164,6 +164,32 @@ class FieldEditor:
             return
         if set(answer) != set(current):
             lines.replace([{"id": key, "display_name": names[key]} for key in answer])
+
+    def start_edit(self, record: Record, info: FieldInfo, first: str = "") -> None:
+        """Let the user type in the field, starting with ``first``."""
+        raise NotImplementedError
+
+    def change_cell(self, record: Record, info: FieldInfo, key: str) -> None:
+        """A key on a cell of a table: start typing, empty it, or show the choices."""
+        value = record.data.get(info.name)
+        plain = info.type in LINE_TYPES or (info.type == "text" and "\n" not in str(value or ""))
+        if key == "F4" and info.type in ("date", "datetime"):
+            self.pick_date(record, info)
+        elif key == "BACK":
+            if info.type in NUMERIC:
+                record.set(info.name, 0)
+            elif info.type != "boolean" and not isinstance(value, Lines):
+                record.set(info.name, False)
+        elif key == " " and info.type == "boolean":
+            record.set(info.name, not value)
+        elif len(key) == 1 and plain:
+            self.start_edit(record, info, key)
+        elif key == "ENTER" and plain and info.type not in ("many2one", "selection"):
+            self.start_edit(record, info)
+        elif key == "ENTER" and info.type == "many2one" and value:
+            self.start_edit(record, info)
+        else:
+            self.edit_special(record, info, readonly=False)
 
     def edit_special(self, record: Record, info: FieldInfo, *, readonly: bool) -> bool:
         """Open the matching dialog (Enter/F4). ``False`` if the field is simply edited by typing."""

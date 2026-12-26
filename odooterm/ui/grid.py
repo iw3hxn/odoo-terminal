@@ -8,8 +8,7 @@ from .. import arch, expr
 from ..arch import Column, FieldInfo, FieldItem
 from ..i18n import tr
 from ..record import Lines, Record
-from ..values import NUMERIC, clean, clip, display, pad
-from .fieldedit import LINE_TYPES
+from ..values import clean, clip, display, pad
 from .list import decoration, fit_columns, select_records
 
 SECTIONS = ("line_section", "line_subsection", "line_note")
@@ -271,25 +270,7 @@ class GridMixin:
                 self.app.say(tr("Dit vak is alleen-lezen."), "warn")
             return
         info: FieldInfo = line.fields[column.name]
-        value = line.data.get(info.name)
-        plain = info.type in LINE_TYPES or (info.type == "text" and "\n" not in str(value or ""))
-        if key == "F4" and info.type in ("date", "datetime"):
-            self.pick_date(line, info)
-        elif key == "BACK":
-            if info.type in NUMERIC:
-                line.set(info.name, 0)
-            elif info.type != "boolean" and not isinstance(value, Lines):
-                line.set(info.name, False)
-        elif key == " " and info.type == "boolean":
-            line.set(info.name, not value)
-        elif len(key) == 1 and plain:
-            self.start_edit(line, info, key)
-        elif key == "ENTER" and plain and info.type not in ("many2one", "selection"):
-            self.start_edit(line, info)
-        elif key == "ENTER" and info.type == "many2one" and value:
-            self.start_edit(line, info)
-        else:
-            self.edit_special(line, info, readonly=False)
+        self.change_cell(line, info, key)
 
     def after_cell(self, cell, key: str) -> None:
         """Continue after a cell has been confirmed."""

@@ -184,6 +184,14 @@ class Part:
     def size(self) -> tuple[int, int]:
         return self.term.size[0], self.columns
 
+    @property
+    def cursor(self) -> tuple[int, int] | None:
+        return self.term.cursor
+
+    @cursor.setter
+    def cursor(self, place: tuple[int, int] | None) -> None:
+        self.term.cursor = place and (place[0], place[1] + self.left)
+
     def put(self, y: int, x: int, text: str, style: str = "text", limit: int | None = None) -> int:
         room = self.columns - x
         if x < 0 or room <= 0:

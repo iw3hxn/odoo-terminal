@@ -137,6 +137,17 @@ def _python_format(fmt: str) -> str:
     return fmt.replace("%-d", "%d").replace("%-m", "%m").replace("%e", "%d")
 
 
+def full_year(value: Any) -> str:
+    """A server date with four digits for the year; Odoo sends the year 1 (for "never") without zeros."""
+    year, dash, rest = str(value).partition("-")
+    return year.zfill(4) + dash + rest
+
+
+def server_date(value: Any) -> dt.date:
+    """The day of a server date, with or without a time."""
+    return dt.datetime.strptime(full_year(value)[:10], SERVER_DATE).date()
+
+
 class Locale:
     """Notation of numbers, dates and currency, and the time zone of the user."""
 
@@ -201,7 +212,7 @@ class Locale:
     def date(self, value: Any) -> str:
         if not value:
             return ""
-        return dt.datetime.strptime(str(value)[:10], SERVER_DATE).strftime(self.date_format)
+        return server_date(value).strftime(self.date_format)
 
     def datetime(self, value: Any, seconds: bool = False) -> str:
         if not value:
@@ -211,8 +222,11 @@ class Locale:
         return local.strftime(f"{self.date_format} {fmt}")
 
     def to_local(self, value: str) -> dt.datetime:
-        moment = dt.datetime.strptime(str(value)[:19], SERVER_DATETIME)
-        return moment.replace(tzinfo=dt.timezone.utc).astimezone(self.tz)
+        moment = dt.datetime.strptime(full_year(value)[:19], SERVER_DATETIME)
+        try:
+            return moment.replace(tzinfo=dt.timezone.utc).astimezone(self.tz)
+        except OverflowError:  # the very first day, west of Greenwich
+            return moment.replace(tzinfo=self.tz)
 
     def to_server(self, moment: dt.datetime) -> str:
         return moment.replace(tzinfo=self.tz).astimezone(dt.timezone.utc).strftime(SERVER_DATETIME)

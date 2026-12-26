@@ -23,7 +23,7 @@ be installed on the server.
 
 - **All menus of your Odoo**: sales, purchase, inventory, invoicing, CRM, project, contacts, settings and so on
 - **Lists** with searching, filters, favourites, grouping, totals, sorting, choice of columns,
-  a search panel, lines in your own order and changing several lines at once
+  a search panel, lines in your own order, typing in the cells and changing several lines at once
 - **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field.
   Texts can be translated per language and values kept as a default
 - **Kanban boards** with a column per stage; cards move with `<` and `>`, and a bar shows
@@ -32,7 +32,8 @@ be installed on the server.
 - **A calendar** drawn as a month or week, **pivot tables** and **charts** (bars, columns, lines, pie), all in text
 - **Messages, notes, activities, attachments and chat**, where `@` mentions a colleague, with a counter on every screen for what is new
 - **Reports**: a print preview as text, from where the PDF can be saved or printed
-- **Export** to Excel or CSV with the fields you choose, also of linked records, and **import** of CSV files
+- **Export** to Excel or CSV with the fields you choose, also of linked records, and **import** of Excel and CSV files after a trial
+- **Barcode scanning** to open records and to count products on orders and receipts
 - **Several companies** and **two-factor authentication**
 - **English, Dutch, German and French**
 - Runs locally, over SSH, in `tmux` and on the Linux console, from 40x12 characters (80x24 or larger is comfortable)
@@ -115,6 +116,7 @@ ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
 | `Ctrl+G` | Straight to a menu: type a few words |
 | `Ctrl+D` | Open work: your activities, messages and conversations |
 | `Ctrl+Y` | The records you opened last |
+| `Ctrl+X` | Scan a barcode |
 | `Ctrl+O` | Open the linked record or the line details |
 | `Ctrl+E` | Export the list to Excel or CSV |
 | `Ctrl+P` / `Ctrl+V` | Move a line or card up / down, where Odoo keeps an order |
@@ -154,6 +156,10 @@ dates in order per customer.
 the new value. You confirm before anything changes. This works in the lists where Odoo allows it in the browser too, such
 as contacts, products, leads, tasks and purchase orders. Tags are added; the ones already there stay.
 
+**Typing in the list itself:** press `E` in lists where Odoo allows changes, such as contacts, products and the stock
+count. `Tab` or Enter goes to the next cell, `↑` `↓` to another line, and a line is saved when you leave it. `Esc` forgets
+the changes in a line or stops. In lists like stages and tags `F6` adds a line, and Enter after the last cell the next one.
+
 **Search panel:** some lists, such as stock, the chart of accounts and apps, have categories to choose from. `P` goes to
 that panel; space chooses, `←` `→` fold and Enter applies. In a window of 120 columns or more it is always visible.
 
@@ -163,6 +169,11 @@ that panel; space chooses, `←` `→` fold and Enter applies. In a window of 12
 linked record with `→` to take its fields along. `Tab` goes to the chosen fields, to put them in order. `F4` keeps the
 choice as a template, shared with the browser, `F6` switches between Excel and CSV, and `F8` makes a file that can be
 imported again. With marked lines only those are exported.
+
+**Import:** `F9`, *Import* reads an Excel, CSV or ODS file. Odoo suggests a field for every column; Enter picks another
+one, `Del` skips the column and `N` creates names that do not exist yet, such as a new tag. `T` does a trial that keeps
+nothing and shows what is wrong per line; `F2` does the trial first and only then imports. `F8` is for files that are not
+read well: separator, sheet, dates and numbers. An *External ID* column updates existing records.
 
 **A list that keeps itself up to date:** press `R` and choose how often, from every 10 seconds to every 5 minutes, for
 example for a display in the warehouse. The second line shows when the data were fetched; if the server does not answer,
@@ -183,6 +194,18 @@ Type `@` at the start of a word in a note, message or chat to mention someone; t
 
 `F11` shows many lists, such as leads, orders and tasks, as an activity overview: a line per record, a column per type of
 activity and the first date in each cell. Enter on a cell opens the activities to complete them and `F8` plans a new one.
+
+### Barcode scanner
+
+`Ctrl+X` waits for a code. Any scanner that works as a keyboard will do; you can type a code too.
+
+- On an order, invoice, receipt or delivery every scan counts one product: a new line, or one more on the line that is
+  there. A receipt shows how far you are (`2 of 5`) and asks before adding something that was not expected. The barcode
+  of a box counts its contents. `Esc` stops scanning and `F2` saves
+- Elsewhere it opens what the code belongs to: a product, delivery, order, invoice, lot or package. The code of a
+  location shows what is in stock there
+
+Products with lot or serial numbers are counted in the details of the line (`Ctrl+O`).
 
 ### Printing
 

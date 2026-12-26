@@ -19,6 +19,7 @@ from . import work
 from .actions import Actions
 from .chatter import ChatterScreen
 from .dialogs import Choice, Dialog, Message, Prompt
+from .scanner import scan
 from .screen import Screen
 from .terminal import THEMES, Terminal
 
@@ -33,6 +34,7 @@ F5         Gegevens verversen
 ^G         Snel naar een menu: typ een deel van de naam
 ^D         Openstaand werk: activiteiten, berichten en gesprekken
 ^Y         Laatst geopende records
+^X         Barcode scannen: opent wat erbij hoort, of telt producten op een order
 ^N         Nieuw record (in lijsten en formulieren)
 ^L         Scherm opnieuw tekenen
 ^Q         Afmelden; op het aanmeldscherm: stoppen
@@ -87,6 +89,7 @@ class App:
         self.usable_actions, self.recent, self.debug = {}, [], False
         self.work, self.work_at = {}, None
         self.export_format = "xlsx"
+        self.unknown_models: set[str] = set()  #: models that are not there, or not for this user
         self.reload_menus()
         self.stack = [MenuScreen(self)]
         if self.start_action:
@@ -235,6 +238,8 @@ class App:
             self.message((clean(screen.title).upper() + "\n" + screen.help + "\n\n" if screen.help else "") + tr(HELP), tr("Hulp"))
         elif key == "^G" and self.menus:
             self.goto()
+        elif key == "^X" and self.session and self.session.uid:
+            scan(self)
         elif key == "^D" and self.session and self.session.uid:
             self.show_work()
         elif key == "^Y" and self.session and self.session.uid:
