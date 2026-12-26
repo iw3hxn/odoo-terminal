@@ -3,7 +3,7 @@
 **Old-school ERP.** Use Odoo 18, 19 or 20 Community from a Linux terminal, the way ERP systems used to work:
 pull-down menus, function keys, option codes in front of the lines and a green screen.
 
-![Login screen](docs/login.png)
+![Demo: logging in, making an order, print preview, searching, charts and the calendar](docs/demo.gif)
 
 - [What it does](#what-it-does)
 - [Installation](#installation)
@@ -31,6 +31,8 @@ be installed on the server.
 - **Several companies** and **two-factor authentication**
 - **English, Dutch, German and French**
 - Runs locally, over SSH, in `tmux` and on the Linux console, from 40x12 characters (80x24 or larger is comfortable)
+
+![Login screen](docs/login.png)
 
 ![Main menu with pull-down menus](docs/menu.png)
 
