@@ -35,7 +35,7 @@ be installed on the server.
 - **Export** to Excel or CSV with the fields you choose, also of linked records, and **import** of Excel and CSV files after a trial
 - **Barcode scanning** to open records and to count products on orders and receipts
 - **Several companies** and **two-factor authentication**
-- **English, Dutch, German and French**
+- **English, Dutch, German, French and Italian**
 - Runs locally, over SSH, in `tmux` and on the Linux console, from 40x12 characters (80x24 or larger is comfortable)
 
 ![Login screen](docs/login.png)
@@ -277,7 +277,7 @@ in you start in your default company.
 ### Language
 
 The login screen is in English. After logging in everything follows the language of the Odoo user: English, Dutch,
-German or French. With any other language Odoo's own texts stay in that language and those of the program are in
+German, French or Italian. With any other language Odoo's own texts stay in that language and those of the program are in
 English. Change the language under System > My preferences in Odoo.
 
 ### Colours
