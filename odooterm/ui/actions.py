@@ -59,6 +59,18 @@ def open_external(target: str) -> None:
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def printers() -> tuple[list[str], str]:
+    """The printers CUPS knows and the default one, if there is one."""
+    def lpstat(option: str) -> str:
+        try:
+            return subprocess.run(["lpstat", option], capture_output=True, text=True, timeout=15,
+                                  env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    default = lpstat("-d").partition("destination: ")[2].strip()
+    return lpstat("-e").split(), default
+
+
 #: client actions that can be opened from a menu
 CLIENT_TAGS = ("mail.action_discuss", "home", "reload", "soft_reload", "reload_context", "display_notification")
 
@@ -312,19 +324,44 @@ class Actions:
             choice = self.app.choose(f"{name} ({len(content) // 1024 + 1} kB)", options)
         if choice == "save":
             self.save_file(content, name)
-        elif choice in ("open", "print"):
+        elif choice == "print":
+            self.print_file(content, name)
+        elif choice == "open":
             folder = Path(tempfile.mkdtemp(prefix="odooterm-"))
             path = folder / safe_name(name)
             path.write_bytes(content)
-            if choice == "open":
-                open_external(str(path))
-                self.app.say(tr("Geopend: {name}", name=name), "good")
-            else:
-                result = subprocess.run(["lp", str(path)], capture_output=True, text=True, timeout=60)
-                shutil.rmtree(folder, ignore_errors=True)
-                if result.returncode:
-                    raise OdooError(tr("Afdrukken mislukt: {stderr}", stderr=clean(result.stderr)))
-                self.app.say(tr("Naar de printer gestuurd: {name}", name=name), "good")
+            open_external(str(path))
+            self.app.say(tr("Geopend: {name}", name=name), "good")
+
+    def print_file(self, content: bytes, name: str) -> None:
+        """Send a file to a printer; with several printers ask which one, starting at the one used last."""
+        self.app.busy(tr("Printers zoeken"))
+        names, default = printers()
+        if not names:
+            raise OdooError(tr("Er is geen printer ingesteld op deze computer."))
+        printer = names[0]
+        if len(names) > 1:
+            last = self.app.config.printer
+            printer = self.app.choose(tr("Afdrukken op"), [(n, n) for n in names], last if last in names else default)
+            if not printer:
+                return
+        with tempfile.TemporaryDirectory(prefix="odooterm-") as folder:
+            path = Path(folder) / safe_name(name)
+            path.write_bytes(content)
+            try:
+                result = subprocess.run(["lp", "-d", printer, "-t", safe_name(name), "--", str(path)],
+                                        capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise OdooError(tr("Afdrukken mislukt: {stderr}", stderr=exc)) from exc
+        if result.returncode:
+            raise OdooError(tr("Afdrukken mislukt: {stderr}", stderr=clean(result.stderr)))
+        self.app.say(tr("Naar {printer} gestuurd: {name}", printer=printer, name=name), "good")
+        if len(names) > 1 and printer != self.app.config.printer:
+            self.app.config.printer = printer
+            try:
+                self.app.config.save()
+            except OSError:
+                pass  # only a preference
 
 
 def _jsonable(value: Any) -> bool:

@@ -1,9 +1,13 @@
 """Operates the real application with keys against the test server."""
 
 import datetime as dt
+import os
 import shutil
 
 import pytest
+
+from odooterm.config import Config
+from odooterm.rpc import OdooError
 
 pytestmark = pytest.mark.server
 
@@ -650,3 +654,50 @@ def test_language_follows_the_odoo_user(session, tmp_path):
         own.call("res.users", "write", [own.uid], {"lang": before})
         own.logout()
         i18n.use(before)
+
+
+@pytest.fixture
+def fake_cups(tmp_path, monkeypatch):
+    """Stand-ins for lp and lpstat, so that no test ever reaches a real printer."""
+    folder = tmp_path / "cups"
+    folder.mkdir()
+    (folder / "names").write_text("Office\nWarehouse\n")
+    scripts = {"lpstat": f'[ "$1" = -e ] && cat {folder}/names || echo "system default destination: Warehouse"',
+               "lp": f'echo "$@" >> {folder}/jobs; [ -s "$6" ] || exit 1; [ ! -e {folder}/broken ] || '
+                     '{ echo "out of paper" >&2; exit 1; }'}
+    for name, body in scripts.items():
+        (folder / name).write_text(f"#!/bin/sh\n{body}\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    return folder
+
+
+def test_printing(driver, fake_cups):
+    config, actions = driver.app.config, driver.app.actions
+
+    def run(*keys):
+        driver.term.keys.extend(keys)
+        actions.show_file(b"hello", "note.txt")
+        return (fake_cups / "jobs").read_text().splitlines() if (fake_cups / "jobs").exists() else []
+
+    assert run("P", "ESC") == []
+    assert run("P", "ENTER")[-1].startswith("-d Warehouse -t note.txt -- ")  # the default printer first
+    assert config.printer == "Warehouse" and "Warehouse" in driver.app.status
+    assert run("P", "UP", "ENTER")[-1].startswith("-d Office ")
+    assert Config.load(config.path).printer == "Office"
+    assert run("P", "ENTER")[-1].startswith("-d Office ")  # and then the one used last
+    (fake_cups / "names").write_text("Office\n")
+    assert len(run("P")) == 4  # a single printer needs no question
+
+
+def test_printing_goes_wrong(driver, fake_cups):
+    show = driver.app.actions.show_file
+    (fake_cups / "names").write_text("Office\n")
+    (fake_cups / "broken").touch()
+    with pytest.raises(OdooError, match="out of paper"):
+        driver.term.keys.append("P")
+        show(b"hello", "note.txt")
+    (fake_cups / "names").write_text("")
+    with pytest.raises(OdooError):
+        driver.term.keys.append("P")
+        show(b"hello", "note.txt")

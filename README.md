@@ -81,6 +81,13 @@ What you save, confirm or post is real, just like in the browser. Try it on a te
 Install the program on the server and start it there, or run it on your own computer with `--url`. On a server
 without a desktop you can save a file or read it as text; "open in a program" is not offered there.
 
+Printing goes to the printers of the computer the program runs on. To print on your own printer while the program runs
+on a server, take your printers along (the server needs `lp`, package `cups-client`):
+
+```sh
+ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
+```
+
 ## Working with it
 
 ### Keys
@@ -130,6 +137,9 @@ space marks one or more lines and Enter applies them.
   users; `Del` removes one. In a report a favourite also sets the rows, columns, figure and chart
 
 ### Calendar and charts
+
+**Printing:** `F9` lists the reports of a record. The preview shows the text; `P` sends the real document to a printer,
+`S` saves it. With several printers you choose one, starting at the one used last.
 
 The calendar draws a month or a week (`W` switches) with a line per hour. Arrows move to a day or time, `Tab` jumps to
 the next event, Enter opens it and `F6` makes a new one at the cursor. `V` goes to today, `D` picks a date and `L`
@@ -210,6 +220,7 @@ user = jane
 | F10 or F11 does something else | The terminal window uses the key itself; use `Ctrl+T` or `Ctrl+W` |
 | "Window too small" | At least 40x12 characters are needed |
 | Lines or arrows look wrong | Use a UTF-8 locale, for example `LANG=C.UTF-8 odoo-term` |
+| Reports print without logo and layout | Odoo cannot reach its own address, often with Docker. As administrator set the system parameter `report.url` to the address inside the container, such as `http://127.0.0.1:8069` |
 | Certificate is not trusted | Point `SSL_CERT_FILE` to the certificate of your organisation |
 | The program reports an error of its own | Details are in `~/.local/state/odooterm/errors.log`; what you typed is kept |
 

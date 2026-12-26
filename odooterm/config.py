@@ -33,6 +33,7 @@ class Config:
     path: Path
     theme: str = "green"
     last: str = ""
+    printer: str = ""
     profiles: dict[str, Profile] = field(default_factory=dict)
 
     @classmethod
@@ -52,6 +53,7 @@ class Config:
                 theme = values.get("theme", config.theme)
                 config.theme = OLD_NAMES.get(theme, theme)
                 config.last = values.get("last", "")
+                config.printer = values.get("printer", "")
             elif kind == "profile" and name:
                 config.profiles[name] = Profile(name, values.get("url", ""), values.get("database", ""),
                                                 values.get("user", ""))
@@ -60,6 +62,8 @@ class Config:
     def save(self) -> None:
         parser = configparser.ConfigParser(interpolation=None)
         parser["screen"] = {"theme": self.theme, "last": self.last}
+        if self.printer:
+            parser["screen"]["printer"] = self.printer
         for profile in self.profiles.values():
             parser[f"profile {profile.name}"] = {"url": profile.url, "database": profile.db,
                                                  "user": profile.user}
