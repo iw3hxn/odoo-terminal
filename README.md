@@ -120,6 +120,7 @@ ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
 | `Ctrl+D` | Open work: your activities, messages and conversations |
 | `Ctrl+Y` | The records you opened last |
 | `Ctrl+X` | Scan a barcode |
+| `Ctrl+K` | Copy to the clipboard |
 | `Ctrl+O` | Open the linked record or the line details |
 | `Ctrl+E` | Export the list to Excel or CSV |
 | `Ctrl+P` / `Ctrl+V` | Move a line or card up / down, where Odoo keeps an order |
@@ -232,6 +233,9 @@ makes a new record in the current column, `K` chooses what the cards show and `L
 move cards if Odoo lets you change that field: the state of an order changes with its buttons. `Ctrl+P` and `Ctrl+V` move
 a card within its column.
 
+`C` is for the column itself: make a new one, edit or rename it, move it left or right, or delete it, as far as the board
+and your rights allow. A column that still has cards is only deleted if Odoo accepts that.
+
 The bar above a column divides the cards, for example into late (`█`), today (`▓`) and planned (`▒`); the bottom line has
 the numbers for the current column.
 
@@ -243,8 +247,17 @@ switches to a plain list per day. Like in the browser you see your own events an
 `P` changes that, for one colleague or for everyone.
 
 Reports open as a table or a chart; `G` switches between them and `T` picks bars, columns, a line or a pie. `F8` chooses
-the rows, `C` splits them up by a second field, `M` picks the figure, and Enter shows the records behind a value. The
+the rows, `C` splits them up by a second field, `M` picks the figures, several next to each other in a table, and Enter shows the records behind a value. The
 dashboards of Invoicing and Inventory show the chart of the current line below the list.
+
+### Copying
+
+`Ctrl+K` copies from where you are: the value of a field, a line, a whole table, a message, or the link to a record in the
+browser. Tables paste into separate cells of a spreadsheet.
+
+On your own desktop this uses `wl-copy` (package `wl-clipboard`), `xclip` or `xsel`. Without those, and over SSH, the
+program asks the terminal window to copy (OSC 52). Kitty, foot, WezTerm, Alacritty and Windows Terminal can do that, others
+may ignore it. In tmux it needs `set -g set-clipboard on`.
 
 ### Input
 

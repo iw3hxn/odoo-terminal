@@ -380,7 +380,8 @@ def _own_hidden(node: Node) -> list[str]:
 
 
 def button_label(node: Node) -> str:
-    return node.get("string") or node.full_text() or node.get("title") or node.get("help") or node.get("name") or "?"
+    special = {"cancel": tr("Annuleren"), "save": tr("Opslaan")}.get(node.get("special") or "")  # Odoo 20 leaves out the text
+    return node.get("string") or node.full_text() or node.get("title") or node.get("help") or special or node.get("name") or "?"
 
 
 class _FormBuilder:

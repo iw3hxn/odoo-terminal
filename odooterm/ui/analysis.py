@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Any
+from typing import Any, Callable
 
 from .. import arch, expr
 from ..i18n import Text, tr
-from ..values import clean, pad, width
+from ..values import clean, clip, pad, width
 from . import charts
+from .clipboard import table
+from .dialogs import Choice
 from .screen import LiveScreen
 from .search import SearchState
 
@@ -18,7 +20,7 @@ TOTAL = "__total"  #: key of the total column
 
 
 class AnalysisScreen(LiveScreen):
-    help = (Text("F8 kiest de rijen, C de kolommen, M het getal dat wordt opgeteld. Enter op een rij "
+    help = (Text("F8 kiest de rijen, C de kolommen, M de getallen die worden opgeteld. Enter op een rij "
                  "toont de records erachter. G wisselt tussen tabel en grafiek, T kiest de soort grafiek, "
                  "^E exporteert naar CSV. R ververst vanzelf."))
 
@@ -33,7 +35,7 @@ class AnalysisScreen(LiveScreen):
         self.metas = dict(self.search.metas)
         self.rows_by: list[str] = []
         self.cols_by: list[str] = []
-        self.measure = COUNT
+        self.measures = [COUNT]  #: figures next to each other; a chart shows the first one
         self.kind = ""  #: bars, columns, lines or pie; empty to choose by the data
         for mode in ("graph", "pivot"):
             if mode in self.views:
@@ -48,7 +50,7 @@ class AnalysisScreen(LiveScreen):
         if self.search.extra_context:
             self._use_favorite()
         self.table: list[tuple[tuple, str, dict]] = []
-        self.headers: list[str] = []
+        self.headers: list[str] = []  #: names of the columns; each has a figure for every measure
         self.index = self.top = self.left = 0
         self.loaded = False
 
@@ -75,16 +77,18 @@ class AnalysisScreen(LiveScreen):
         elif rows or cols:
             self.rows_by, self.cols_by = rows or cols, cols if rows else []
         if measures:
-            self.measure = measures[0]
+            self.measures = list(dict.fromkeys(measures))
 
     def _use_settings(self, context: dict) -> None:
         """Settings of a report in a context, as Odoo saves them in a favourite."""
         graph = self.mode == "graph"
-        wanted = [context.get("graph_measure"), *(context.get("pivot_measures") or [])]
-        wanted = [name for name in (wanted if graph else [*wanted[1:], wanted[0]]) if name]
-        measure = next((name for name in wanted if name == COUNT or name in self.metas), None)
-        if measure:
-            self.measure = measure
+        chart, table = context.get("graph_measure"), list(context.get("pivot_measures") or [])
+        wanted = [name for name in ([chart, *table] if graph else table or [chart]) if name]
+        wanted = [name for name in wanted if name == COUNT or name in self.metas]
+        if wanted and graph:
+            self._first(wanted[0])
+        elif wanted:
+            self.measures = list(dict.fromkeys(wanted))
         if context.get("graph_mode"):
             self.kind = {"line": "lines", "pie": "pie"}.get(context["graph_mode"], "")
         if graph and context.get("graph_groupbys"):
@@ -92,6 +96,15 @@ class AnalysisScreen(LiveScreen):
         elif not graph:
             self.rows_by = list(context.get("pivot_row_groupby") or self.rows_by)
             self.cols_by = list(context.get("pivot_column_groupby") or self.cols_by)
+
+    @property
+    def measure(self) -> str:
+        """The figure in a chart."""
+        return self.measures[0]
+
+    def _first(self, measure: str) -> None:
+        """Put a figure in the chart; the others in the table stay."""
+        self.measures = [measure, *(name for name in self.measures[1:] if name != measure)]
 
     def _use_favorite(self) -> None:
         """Rows, columns, figure and chart of the favourite that was just chosen."""
@@ -108,7 +121,7 @@ class AnalysisScreen(LiveScreen):
         if self.mode == "graph":
             mode = {"lines": "line", "pie": "pie"}.get(self._kind(), "bar")
             return {"graph_measure": self.measure, "graph_mode": mode, "graph_groupbys": [*self.rows_by[:1], *self.cols_by[:1]]}
-        return {"pivot_measures": [self.measure], "pivot_row_groupby": self.rows_by, "pivot_column_groupby": self.cols_by}
+        return {"pivot_measures": self.measures, "pivot_row_groupby": self.rows_by, "pivot_column_groupby": self.cols_by}
 
     def _search(self) -> None:
         """The search window; its groupings are the rows of the table."""
@@ -141,7 +154,7 @@ class AnalysisScreen(LiveScreen):
     @property
     def subtitle(self):
         rows = " > ".join(self.search.group_label(g) for g in self.rows_by)
-        text = tr("{measure_label} per {rows}", measure_label=self._measure_label(), rows=rows)
+        text = tr("{measure_label} per {rows}", measure_label=", ".join(map(self._measure_label, self.measures if self.mode == "pivot" else self.measures[:1])), rows=rows)
         if self.cols_by:
             column = self.search.group_label(self.cols_by[0])
             text += ", " + tr("kolommen: {column}", column=column)
@@ -149,22 +162,23 @@ class AnalysisScreen(LiveScreen):
         return text + ("   " + tr("Filter: {summary}", summary=filters) if filters else "")
 
     def keys(self):
-        keys = [("Enter", tr("Records")), ("F7", tr("Filter")), ("F8", tr("Rijen")), ("C", tr("Kolommen")), ("M", tr("Meetwaarde")),
+        keys = [("Enter", tr("Records")), ("F7", tr("Filter")), ("F8", tr("Rijen")), ("C", tr("Kolommen")), ("M", tr("Meetwaarden") if self.mode == "pivot" else tr("Meetwaarde")),
                 ("G", tr("Tabel") if self.mode == "graph" else tr("Grafiek")),
                 *([("T", tr("Soort"))] if self.mode == "graph" else []), ("^E", tr("Export"))]
         if any(m in self.views for m in ("list", "kanban", "calendar")):
             keys.append(("F11", tr("Lijst")))
         return [*keys, ("F3", tr("Menu")), ("F12", tr("Terug"))]
 
-    def _measure_label(self) -> str:
-        return tr("Aantal") if self.measure == COUNT else clean(self.metas[self.measure]["string"])
+    def _measure_label(self, measure: str) -> str:
+        return tr("Aantal") if measure == COUNT else clean(self.metas[measure]["string"])
 
-    def _aggregate(self) -> str:
-        return COUNT if self.measure == COUNT else f"{self.measure}:{self.metas[self.measure].get('aggregator') or 'sum'}"
+    def _aggregates(self) -> dict[str, str]:
+        """For every figure what to ask from Odoo."""
+        return {name: COUNT if name == COUNT else f"{name}:{self.metas[name].get('aggregator') or 'sum'}" for name in self.measures}
 
     def _groups(self, by: list[str], context: dict | None = None) -> list[dict]:
         kept = {k: v for k, v in self.context.items() if not k.startswith("search_default_")}
-        return self.session.group(self.model, self.search.domain(), by, [self._aggregate()], context={**(context or {}), **kept})
+        return self.session.group(self.model, self.search.domain(), by, list(self._aggregates().values()), context={**(context or {}), **kept})
 
     @staticmethod
     def _label(value: Any, meta: dict) -> str:
@@ -182,9 +196,13 @@ class AnalysisScreen(LiveScreen):
         self.loaded = True
         rows = [self.search.group_spec(g) for g in self.rows_by]
         cols = [self.search.group_spec(g) for g in self.cols_by[:1]]
-        aggregate = self._aggregate()
+        aggregates = self._aggregates()
         headers: dict[str, None] = {}
         table: dict[tuple, dict] = {}
+
+        def store(entry: dict, name: str, group: dict) -> None:
+            for measure, aggregate in aggregates.items():
+                entry["values"][name, measure] = group.get(aggregate) or 0
 
         def add(by: list[str], column: str | None) -> None:
             # a chart also shows the months without records
@@ -195,9 +213,9 @@ class AnalysisScreen(LiveScreen):
                 if column:
                     name = self._label(group[column], self.metas.get(column.split(":")[0], {}))
                     headers.setdefault(name)
-                    entry["values"][name] = group.get(aggregate) or 0
+                    store(entry, name, group)
                 else:
-                    entry["values"][TOTAL] = group.get(aggregate) or 0
+                    store(entry, TOTAL, group)
                     entry["domain"] = group.get("__extra_domain") or []
         for depth in range(1, len(rows) + 1):
             add(rows[:depth], None)
@@ -208,10 +226,10 @@ class AnalysisScreen(LiveScreen):
             for group in self._groups(cols):
                 name = self._label(group[cols[0]], self.metas.get(cols[0].split(":")[0], {}))
                 headers.setdefault(name)
-                total["values"][name] = group.get(aggregate) or 0
+                store(total, name, group)
             self._order_headers(headers, cols[0])
         everything = self._groups([])
-        total["values"][TOTAL] = (everything[0].get(aggregate) or 0) if everything else 0
+        store(total, TOTAL, everything[0] if everything else {})
         self.headers = [*headers, TOTAL]
         ordered: list[tuple[tuple, str, dict]] = []
 
@@ -236,11 +254,12 @@ class AnalysisScreen(LiveScreen):
     def _header(name: str) -> str:
         return tr("Totaal") if name == TOTAL else clean(name)
 
-    def _format(self, value: Any) -> str:
+    def _format(self, value: Any, measure: str = "") -> str:
         if value is None:
             return ""
-        meta = self.metas.get(self.measure, {"type": "integer"})
-        if self.measure == COUNT or meta["type"] == "integer":
+        measure = measure or self.measure
+        meta = self.metas.get(measure, {"type": "integer"})
+        if measure == COUNT or meta["type"] == "integer":
             return self.app.locale.number(value, 0)
         return self.app.locale.number(value, 2)
 
@@ -250,7 +269,8 @@ class AnalysisScreen(LiveScreen):
 
     def draw(self, term, top, height):
         columns = term.size[1]
-        room = height - 2
+        double = self.mode == "pivot" and len(self.measures) > 1 and bool(self.cols_by)
+        room = height - 2 - double
         self.room = room
         self.index = max(0, min(self.index, len(self.table) - 1))
         self.top = max(0, min(max(self.index - room + 1, self.top), self.index))
@@ -258,18 +278,29 @@ class AnalysisScreen(LiveScreen):
             self._draw_graph(term, top, room, columns)
             return
         first = min(max([width(label) for _, label, _ in self.table] + [12]), columns // 2)
-        sizes = [max(width(self._header(h)), max([width(self._format(e["values"].get(h))) for _, _, e in self.table] + [0])) for h in self.headers]
+        figures = self._figures()
+        labels = self._figure_labels()
+        sizes = [max(width(labels[i]), max([width(self._format(e["values"].get(figure), figure[1])) for _, _, e in self.table] + [0]))
+                 for i, figure in enumerate(figures)]
         sizes = [min(s, 18) for s in sizes]
-        self.left = max(0, min(self.left, len(self.headers) - 1))
+        self.left = max(0, min(self.left, len(figures) - 1))
+        if double:
+            term.put(top, 1, pad("", first), "bright")
+            top += 1
         term.put(top, 1, pad("", first), "head")
         shown, x = [], first + 2
-        for index in range(self.left, len(self.headers)):
+        for index in range(self.left, len(figures)):
             if x + sizes[index] > columns - 1 and shown:
                 term.put(top, columns - 1, "»", "bright")
                 break
-            term.put(top, x, pad(self._header(self.headers[index]), sizes[index], right=True), "head")
+            term.put(top, x, pad(labels[index], sizes[index], right=True), "head")
             shown.append((index, x))
             x += sizes[index] + 2
+        if double:  # the name of a column above its figures
+            for header in self.headers:
+                own = [(start, start + sizes[index]) for index, start in shown if figures[index][0] == header]
+                if own:
+                    term.put(top - 1, own[0][0], pad(clip(self._header(header), own[-1][1] - own[0][0]), own[-1][1] - own[0][0]), "bright")
         for number, (path, label, entry) in enumerate(self.table[self.top:self.top + room]):
             y = top + 1 + number
             current = self.top + number == self.index
@@ -278,9 +309,19 @@ class AnalysisScreen(LiveScreen):
                 term.fill(y, 1, x - 3, "cursor")
             term.put(y, 1, pad(label, first), style)
             for index, start in shown:
-                term.put(y, start, pad(self._format(entry["values"].get(self.headers[index])), sizes[index], right=True), style)
+                figure = figures[index]
+                term.put(y, start, pad(self._format(entry["values"].get(figure), figure[1]), sizes[index], right=True), style)
         if len(self.table) == 1:
             term.put(top + 3, 2, tr("Geen gegevens gevonden."), "warn")
+
+    def _figures(self) -> list[tuple[str, str]]:
+        """The columns with numbers: a heading and a measure."""
+        return [(header, measure) for header in self.headers for measure in self.measures]
+
+    def _figure_labels(self) -> list[str]:
+        """What is right above the numbers: the measures if there are several, otherwise the heading."""
+        several = len(self.measures) > 1
+        return [self._measure_label(measure) if several else self._header(header) for header, measure in self._figures()]
 
     def _kind(self) -> str:
         """The kind of chart; by default columns for a period and bars, with room for names, for the rest."""
@@ -302,8 +343,8 @@ class AnalysisScreen(LiveScreen):
         place = max([i for i, point in enumerate(points) if point <= self.index] + [0])
         self.index = points[place]
         rows = [self.table[i] for i in points]
-        series = [(self._header(h), [e["values"].get(h) or 0 for _, _, e in rows]) for h in self.headers if h != TOTAL]
-        chart = charts.Chart([label for _, label, _ in rows], [e["values"].get(TOTAL) or 0 for _, _, e in rows],
+        series = [(self._header(h), [e["values"].get((h, self.measure)) or 0 for _, _, e in rows]) for h in self.headers if h != TOTAL]
+        chart = charts.Chart([label for _, label, _ in rows], [e["values"].get((TOTAL, self.measure)) or 0 for _, _, e in rows],
                              self._format, self._tick, place, charts.merge(series, tr("Overige")))
         kind, note = self._kind(), ""
         if kind == "pie" and min(chart.values) < 0:
@@ -316,7 +357,7 @@ class AnalysisScreen(LiveScreen):
         else:
             {"columns": charts.columns, "lines": charts.lines, "pie": charts.pie}[kind](term, top + 1, room, chart)
         x = term.put(top + room + 1, 1, f"{chart.labels[place].strip()}: {self._format(chart.values[place])}", "value") + 3
-        term.put(top + room + 1, x, tr("Totaal: {total}", total=self._format(self.table[-1][2]["values"].get(TOTAL))), "bright")
+        term.put(top + room + 1, x, tr("Totaal: {total}", total=self._format(self.table[-1][2]["values"].get((TOTAL, self.measure)))), "bright")
         if note:
             term.put(top, 1, note, "warn")
 
@@ -361,10 +402,7 @@ class AnalysisScreen(LiveScreen):
         elif key.lower() == "m":
             options = [(COUNT, tr("Aantal")), *sorted(((n, clean(m["string"])) for n, m in self.metas.items() if self._measurable(n)),
                                                   key=lambda pair: pair[1].lower())]
-            choice = self.app.choose(tr("Meetwaarde"), options, self.measure)
-            if choice:
-                self.measure = choice
-                self.reload()
+            self._ask_measures(options)
         elif key.lower() == "g":
             self.mode = "pivot" if self.mode == "graph" else "graph"
             self.reload()
@@ -376,6 +414,19 @@ class AnalysisScreen(LiveScreen):
             self._switch()
         elif key == "ENTER" and self.table:
             self.drill()
+
+    def _ask_measures(self, options: list[tuple[str, str]]) -> None:
+        """One figure for a chart, any number of them for the table."""
+        if self.mode == "graph":
+            choice = self.app.choose(tr("Meetwaarde"), options, self.measure)
+            if choice:
+                self._first(choice)
+                self.reload()
+            return
+        marked = self.app.dialog(Choice(tr("Meetwaarden"), options, multi=True, marked=set(self.measures)))
+        if marked:  # the order stays; new ones come after it
+            self.measures = [name for name in self.measures if name in marked] + [name for name in marked if name not in self.measures]
+            self.reload()
 
     def _switch(self) -> None:
         modes = [m for m in self.app.actions.other_views(self, self.mode) if m[0] not in ("pivot", "graph")]
@@ -392,12 +443,23 @@ class AnalysisScreen(LiveScreen):
                   "context": {k: v for k, v in self.context.items() if not k.startswith("search_default_") and k != "group_by"}}
         self.app.push(ListScreen(self.app, action))
 
+    def _rows(self, text: Callable[[Any, str], str]) -> list[list[str]]:
+        """The whole table with one line of headings, for a spreadsheet."""
+        heads = [self._header(header) if len(self.measures) == 1 else self._measure_label(measure) if not self.cols_by else
+                 f"{self._header(header)} / {self._measure_label(measure)}" for header, measure in self._figures()]
+        return [["", *heads], *([label, *(text(entry["values"].get(figure), figure[1]) for figure in self._figures())]
+                                for _, label, entry in self.table)]
+
+    def copies(self):
+        path, label, entry = self.table[self.index] if self.table else ((), "", {"values": {}})
+        value = self._format(entry["values"].get((TOTAL, self.measure)))
+        return [(tr("Tabel met {number} regels", number=len(self.table)), table(self._rows(self._format))),
+                (f"{label.strip()}: {value}", value)] if self.table else []
+
     def export(self) -> None:
         buffer = io.StringIO()
         locale = self.app.locale
         writer = csv.writer(buffer, delimiter=";" if locale.decimal == "," else ",")
-        writer.writerow(["", *map(self._header, self.headers)])
-        for _, label, entry in self.table:
-            writer.writerow([label, *("" if entry["values"].get(h) is None else locale.number(entry["values"][h], 2, group=False)
-                                      for h in self.headers)])
+        for row in self._rows(lambda value, _: "" if value is None else locale.number(value, 2, group=False)):
+            writer.writerow(row)
         self.app.actions.save_file(buffer.getvalue().encode("utf-8-sig"), f"{clean(self.title).lower().replace(' ', '_')}.csv")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import curses
+import sys
 
 from ..values import clean, clip, width
 
@@ -172,6 +174,11 @@ class Terminal:
 
     def bell(self) -> None:
         curses.beep()
+
+    def clipboard(self, text: str) -> None:
+        """Hand text to the clipboard of the terminal window (OSC 52), which also works over SSH."""
+        sys.stdout.write(f"\x1b]52;c;{base64.b64encode(text.encode()).decode()}\x07")
+        sys.stdout.flush()
 
 
 class Part:

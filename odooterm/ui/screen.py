@@ -80,6 +80,10 @@ class Screen:
     def handle(self, key: str) -> None:
         raise NotImplementedError
 
+    def copies(self) -> list[tuple[str, str]]:
+        """What can be copied from here, as (description, text); the most likely one first."""
+        return []
+
     def idle(self) -> None:
         """The user has not pressed a key for a while."""
 

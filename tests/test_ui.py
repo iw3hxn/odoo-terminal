@@ -1328,3 +1328,103 @@ def test_forms_of_a_barcode():
     assert "5412345000013" in variants("(01)05412345000013(10)LOT") and "5412345000013" in variants("]C10105412345000013")
     assert "012345678905" in variants("0012345678905") and "0012345678905" in variants("012345678905")
     assert variants("wh/in/1") == ["wh/in/1", "WH/IN/1"]
+
+
+def test_several_measures_in_a_pivot(driver, tmp_path):
+    screen = open_action(driver, "sale.action_order_report_all")
+    if screen.mode != "pivot":
+        driver.send("g")
+    screen.measures, screen.cols_by = ["price_total"], []
+    driver.send("m", "HOME", " ", "ENTER")  # count is the first in the list
+    assert screen.measures == ["price_total", "__count"]
+    total = screen.table[-1][2]["values"]
+    assert set(total) == {("__total", "price_total"), ("__total", "__count")} and total["__total", "__count"] > 0
+    screen.cols_by = ["state"]
+    driver.do(screen.reload)
+    for size in ((110, 30), (80, 24), (50, 16)):
+        driver.term.resize(*size)
+        assert "Aantal" in driver.send("RIGHT", "RIGHT", "RIGHT", "LEFT", "LEFT", "LEFT")
+    figures = len(screen.headers) * 2
+    assert len(screen._figures()) == figures and all(len(row) == figures + 1 for row in screen._rows(screen._format))
+    assert screen._settings()["pivot_measures"] == ["price_total", "__count"]
+    driver.send("g")
+    assert screen.measure == "price_total" and "Meetwaarde" in dict(map(reversed, screen.keys()))
+    driver.send("m", "HOME", "ENTER")
+    assert screen.measure == "__count"
+
+
+def test_columns_of_a_board(driver, session):
+    screen = open_action(driver, "crm.crm_lead_action_pipeline")
+    driver.send("IDLE")
+    before = [lane.key for lane in screen.lanes]
+    driver.send("c", "ENTER", "=Kolomtest", "ENTER")
+    stage = session.call("crm.stage", "search", [["name", "=", "Kolomtest"]])
+    try:
+        assert [lane.key for lane in screen.lanes] == [*before, str(stage[0])] and screen.lanes[screen.lane].label == "Kolomtest"
+        driver.send("c", "=links", "ENTER")
+        assert [lane.key for lane in screen.lanes] == [*before[:-1], str(stage[0]), before[-1]]
+        assert screen.lanes[screen.lane].label == "Kolomtest"  # the cursor goes along
+        driver.send("c", "=rechts", "ENTER", "c", "=inklappen", "ENTER")
+        assert screen.lanes[-1].folded and [lane.key for lane in screen.lanes][:-1] == before
+        driver.send("c", "=wijzigen", "ENTER")
+        assert driver.app.screen.model == "crm.stage" and driver.app.screen.record.id == stage[0]
+        driver.send("ESC")
+        driver.send("c", "=verwijderen", "ENTER", "RIGHT", "ENTER")
+        assert [lane.key for lane in screen.lanes] == before and not session.call("crm.stage", "search", [["id", "=", stage[0]]])
+    finally:
+        session.call("crm.stage", "unlink", session.call("crm.stage", "search", [["name", "=", "Kolomtest"]]))
+    screen.search.group_by = ["user_id"]  # colleagues are not made or deleted here
+    driver.do(screen.reload)
+    text = driver.send("c")
+    assert "Nieuwe kolom" not in text and "Verwijderen" not in text
+
+
+def test_columns_of_a_project(driver, session):
+    stages = [session.call("project.task.type", "create", [{"name": name, "sequence": i}])[0] for i, name in enumerate(("Zz een", "Zz twee"))]
+    project = session.call("project.project", "create", [{"name": "Zz bord", "type_ids": [[6, 0, stages]]}])[0]
+    driver.do(lambda: driver.app.actions.run("project.act_project_project_2_project_task_all", {
+        "active_id": project, "active_ids": [project], "active_model": "project.project"}))
+    driver.send("IDLE")
+    screen = driver.app.screen
+    names = lambda: [lane.label for lane in screen.lanes]
+    try:
+        assert names() == ["Zz een", "Zz twee"]  # also without tasks
+        driver.send("c", "ENTER", "=Zz drie", "ENTER")
+        assert names() == ["Zz een", "Zz twee", "Zz drie"]
+        text = driver.send("c", "=verwijderen", "ENTER", "IDLE")  # Odoo has its own window for this
+        assert driver.app.screen is not screen and "[ ? ]" not in text
+        driver.send("F2", "IDLE")
+        assert driver.app.screen is screen and names() == ["Zz een", "Zz twee"]
+    finally:
+        session.call("project.project", "unlink", [project])
+        session.call("project.task.type", "unlink", session.call("project.task.type", "search", [["name", "like", "Zz "]]))
+
+
+def test_copy_to_the_clipboard(driver, session, partners, tmp_path, monkeypatch):
+    session.call("res.partner", "write", partners, {"name": "Klembord"})
+    screen = open_action(driver, "contacts.action_contacts")
+    driver.send("F7", "=Klembord", "ENTER", " ")
+    name = screen._cells(screen.current, screen.visible_columns())[0]
+    driver.send("^K", "ENTER")
+    assert driver.term.copied == name and "klembord" in driver.app.status
+    driver.send(" ", "^K", "=gemarkeerd", "ENTER")
+    lines = driver.term.copied.splitlines()
+    assert len(lines) == len(screen.marked) + 1 > 1 and len({line.count("\t") for line in lines}) == 1
+    driver.send("^K", "=link", "ENTER")
+    assert driver.term.copied == f"{session.url}/odoo/res.partner/{screen.current.data['id']}"
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "wl-copy").write_text(f"#!/bin/sh\ncat > {tmp_path}/copied\n")
+    (folder / "wl-copy").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "none")
+    order = new_order(driver)
+    driver.send("^K", "=link", "ENTER")
+    assert (tmp_path / "copied").read_text() == f"{session.url}/odoo/sale.order/{order.id}" and "Gekopieerd" in driver.app.status
+
+
+def test_terminal_without_a_clipboard(driver, monkeypatch):
+    open_action(driver, "contacts.action_contacts")
+    monkeypatch.setenv("TERM", "linux")
+    driver.send("^K", "ENTER")
+    assert "geen klembord" in driver.app.status and not hasattr(driver.term, "copied")

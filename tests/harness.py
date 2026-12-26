@@ -37,6 +37,9 @@ class FakeTerminal(Terminal):
     def bell(self):
         self.bells = getattr(self, "bells", 0) + 1
 
+    def clipboard(self, text):
+        self.copied = text
+
     def set_theme(self, name):
         self.theme = name
 

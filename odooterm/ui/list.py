@@ -11,6 +11,7 @@ from ..i18n import Text, tr
 from ..record import _strip_context
 from ..values import X2MANY, clean, clip, display, pad, width
 from . import charts
+from .clipboard import record_link, table
 from .dialogs import Choice, Lookup
 from .export import export
 from .panel import SIDE, WIDE, Panel
@@ -971,6 +972,26 @@ class ListScreen(LiveScreen):
         context = {key: value for key, value in self.call_context.items() if key != "bin_size"}
         export(self.app, self.model, self.search.domain(), [c.name for c in self.visible_columns()], ids=ids, context=context,
                group_by=[self.search.group_spec(group) for group in self.search.group_by], name=name)
+
+    def copies(self):
+        row, columns, result = self.current, self.visible_columns(), []
+        if self.editor:
+            column = columns[min(self.editor.column, len(columns) - 1)]
+            text = self.editor.texts([column])[0]
+            result.append((f"{clean(column.label)}: {clip(clean(text), 40)}", text))
+        if row and row.kind == "record":
+            cells = self._cells(row, columns)
+            name = next((cell for cell in cells if cell), "")
+            result += [(tr("Naam: {name}", name=clip(clean(name), 40)), name), (tr("Deze regel"), table([cells]))]
+        rows = [r for r in self.rows if r.kind == "record"]
+        if marked := [r for r in rows if r.data["id"] in self.marked]:
+            rows = marked
+        if rows:
+            label = tr("{number} gemarkeerde regels", number=len(rows)) if marked else tr("Tabel met {number} regels", number=len(rows))
+            result.append((label, table([[c.label for c in columns], *(self._cells(r, columns) for r in rows)])))
+        if row and row.kind == "record":
+            result.append((tr("Link naar dit record"), record_link(self.app, self.model, row.data["id"])))
+        return result
 
     def import_file(self) -> None:
         from .dialogs import existing_file

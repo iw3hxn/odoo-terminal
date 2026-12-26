@@ -11,6 +11,7 @@ from ..i18n import Text, tr
 from ..record import Invalid, Lines, Record
 from ..rpc import OdooError, ServerError
 from ..values import NUMERIC, InputError, clean, clip, html_to_text, leader, pad, width, wrap
+from .clipboard import record_link, table
 from .fieldedit import LINE_TYPES, FieldEditor, is_tags
 from .fieldtools import field_actions, set_default, translate
 from .grid import GridMixin
@@ -919,6 +920,28 @@ class FormScreen(FieldEditor, GridMixin, Screen):
                          tr("Aangemaakt door: {creator}, {created}", creator=creator, created=created) + "\n" +
                          tr("Gewijzigd door: {writer}, {written}", writer=writer, written=written),
                          tr("Gegevens over dit record"))
+
+    def copies(self):
+        cell, result = self.focused, []
+        if cell is not None and cell.kind == "grid":
+            lines, columns = self.grid_lines(cell.item).records, self.grid_columns(cell.item, self.record.names())
+            state, line = self.grid_state(cell.item), self.current_line(cell.item)
+            if line is not None and columns:
+                column = columns[min(state["col"], len(columns) - 1)]
+                result.append((f"{clean(column.label)}: {clip(clean(self._cell_text(line, column)), 40)}", self._cell_text(line, column)))
+            if lines:
+                result.append((tr("Tabel met {number} regels", number=len(lines)), table(
+                    [[column.label for column in columns], *([self._cell_text(line, column) for column in columns] for line in lines)])))
+        elif cell is not None and cell.kind == "field":
+            info = cell.item.info
+            text = self.text_value(self.record, info, cell.item.node)
+            result.append((f"{clean(self.record.label(info.name))}: {clip(' '.join(clean(text).split()), 40)}", text))
+        name = clean(self.record.data.get("display_name") or "")
+        if name and all(text != name for _, text in result):
+            result.append((tr("Naam: {name}", name=clip(name, 40)), name))
+        if self.record.id:
+            result.append((tr("Link naar dit record"), record_link(self.app, self.model, self.record.id)))
+        return result
 
     def open_chatter(self) -> None:
         if not self.form.has_chatter:

@@ -14,6 +14,7 @@ from ..values import X2MANY, clean, clip, pad, width, wrap
 from .bars import draw_bar
 from .list import GROUP_LIMIT, ListScreen, Row, decoration, row_names
 
+WIZARDS = ("project.task.type", "project.project.stage")  #: these ask what to do with the cards of a deleted column
 MOVABLE = ("char", "boolean", "integer", "selection", "many2one")  #: the same types as in the browser
 NARROW, SMALL, LARGE = 4, 19, 40  #: width of a folded column, and the limits of the others, with their border
 
@@ -49,7 +50,8 @@ class KanbanScreen(ListScreen):
     board = True
     help = Text("←→ kiest een kolom en ↑↓ een kaart, Enter opent de kaart. < en > verplaatsen de kaart naar de "
                 "kolom ernaast, M naar een kolom die u kiest. Spatie markeert kaarten: dan verplaatst u ze samen, "
-                "en gelden de opdrachten van F9 voor allemaal. - klapt een kolom in, + of Enter weer uit.\n"
+                "en gelden de opdrachten van F9 voor allemaal. - klapt een kolom in, + of Enter weer uit. C maakt, wijzigt, "
+                "verplaatst of verwijdert een kolom.\n"
                 "/ of F7 zoekt en filtert, F8 kiest het veld voor de kolommen, K wat er op de kaarten staat. "
                 "^P en ^V verplaatsen de kaart binnen de kolom, F6 maakt iets nieuws in deze kolom. L toont dezelfde gegevens als lijst, R ververst vanzelf.")
 
@@ -57,6 +59,7 @@ class KanbanScreen(ListScreen):
         super().__init__(app, action, **options)
         progress = self.root.find("progressbar")
         name = progress.get("sum_field") if progress is not None else None
+        self.ordered: dict[str, bool] = {}  #: per model of the columns whether it has an order
         self.sum_field = name if name in self.metas else None
         #: the field that divides the bar above a column, and a colour for each of its values
         self.bar_field = progress.get("field") if progress is not None and progress.get("field") in self.metas else None
@@ -104,7 +107,9 @@ class KanbanScreen(ListScreen):
         group = self.group
         domain, lanes = self.search.domain(), []
         for data in self.session.group(self.model, domain, [group], [*self._aggregates(), "__count"],
-                                       context={**self.context, **self.call_context, "read_group_expand": True}):
+                                       context={**self.context, **self.call_context, "read_group_expand": True,
+                                                # the browser sends this too: then a project shows its empty stages
+                                                **({"project_kanban": True} if self.model == "project.task" else {})}):
             value = data.get(group)
             label = self._group_label(group.split(":")[0], value)
             key = str(value[0] if isinstance(value, (list, tuple)) else value)
@@ -352,6 +357,7 @@ class KanbanScreen(ListScreen):
             return self.panel_keys()
         return [("Enter", tr("Openen")), *([("F6", tr("Nieuw"))] if self.can_create else []),
                 *([("< >", tr("Verplaatsen")), ("M", tr("Naar kolom"))] if self.can_move else []),
+                *([("C", tr("Kolom"))] if self.lanes else []),
                 *([("P", tr("Zoekpaneel"))] if self.panel else []), ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F9", tr("Acties")), ("L", tr("Lijst")),
                 ("F11", tr("Weergave")), ("F3", tr("Menu")), ("F12", tr("Terug"))]
 
@@ -378,6 +384,8 @@ class KanbanScreen(ListScreen):
             self._move_to(self.lane + (1 if key == ">" else -1))
         elif key.lower() == "m":
             self.move()
+        elif key.lower() == "c" and self.lanes:
+            self.column_menu()
         elif key.lower() == "l":
             self.app.actions.switch(self, "list")
         elif key == "F8":
@@ -412,6 +420,88 @@ class KanbanScreen(ListScreen):
             return {}
         value = value[0] if isinstance(value, (list, tuple)) else value
         return {f"default_{name}": [value] if kind == "many2many" else value}
+
+    # The columns themselves
+
+    @property
+    def relation(self) -> str:
+        """The model of the columns, such as the stages of a pipeline."""
+        meta = self.metas.get(self.group, {})
+        return meta["relation"] if meta.get("type") == "many2one" else ""
+
+    def column_menu(self) -> None:
+        """Make, change, move or delete a column, as far as the board and the rights of the user allow it."""
+        lane, items = self.lanes[self.lane], []
+        if self.relation and self.relation not in self.ordered:
+            self.ordered[self.relation] = "sequence" in self.session.call(self.relation, "fields_get", ["sequence"], ["type"])
+        # only what has an order is meant as columns; a salesperson or a customer is not made or deleted here
+        stages = self.ordered.get(self.relation, False)
+        if stages and self.root.flag("group_create", True):
+            items.append(("new", tr("Nieuwe kolom")))
+        if self.relation and lane.value and self.root.flag("group_edit", True):
+            items.append(("edit", tr("Wijzigen of hernoemen")))
+        if stages and lane.value and self.root.flag("groups_draggable", True):
+            places = [i for i, other in enumerate(self.lanes) if other.value]
+            items += [("left", tr("Naar links"))] if self.lane != places[0] else []
+            items += [("right", tr("Naar rechts"))] if self.lane != places[-1] else []
+        items.append(("fold", tr("Uitklappen") if lane.folded else tr("Inklappen")))
+        if stages and lane.value and self.root.flag("group_delete", True):
+            items.append(("delete", tr("Verwijderen")))
+        choice = self.app.choose(tr("Kolom '{name}'", name=lane.label), items)
+        if choice == "fold":
+            self._fold(not lane.folded)
+        elif choice in ("left", "right"):
+            self._shift_column(-1 if choice == "left" else 1)
+        elif choice:
+            getattr(self, f"_{choice}_column")(lane)
+
+    def _new_column(self, lane: Lane) -> None:
+        name = self.app.ask(tr("Nieuwe kolom"), tr("Naam:"))
+        if not name or not name.strip():
+            return
+        context = {**self.context, **self.call_context}
+        number = self.session.call(self.relation, "name_create", name.strip(), context=context)[0]
+        self._number_columns([*(other.value[0] for other in self.lanes if other.value), number])
+        self.reload()
+        self._show_column(number)
+
+    def _edit_column(self, lane: Lane) -> None:
+        from .form import edit_record
+        edit_record(self.app, self.relation, lane.value[0], {}, lane.label)
+        self.reload()
+
+    def _shift_column(self, step: int) -> None:
+        ids = [lane.value[0] for lane in self.lanes if lane.value]
+        number = self.lanes[self.lane].value[0]
+        place = ids.index(number)
+        ids[place], ids[place + step] = ids[place + step], ids[place]
+        self._number_columns(ids)
+        self.reload()
+
+    def _number_columns(self, ids: list[int]) -> None:
+        rows = self.session.call(self.relation, "read", ids, ["sequence"])
+        self.session.resequence(self.relation, ids, "sequence", min(row["sequence"] or 0 for row in rows), self.call_context)
+
+    def _show_column(self, number: int) -> None:
+        place = next((i for i, lane in enumerate(self.lanes) if lane.value and lane.value[0] == number), None)
+        if place is None:
+            self.app.say(tr("De kolom is gemaakt, maar staat niet op dit bord."), "warn")
+        else:
+            self._to_lane(place)
+
+    def _delete_column(self, lane: Lane) -> None:
+        if self.relation in WIZARDS and self.group == "stage_id":
+            action = self.session.call(self.relation, "unlink_wizard", [lane.value[0]],
+                                       context={**self.context, **self.call_context})
+            self.app.actions.run(action)
+            return
+        question = tr("Kolom '{name}' verwijderen?", name=lane.label)
+        if lane.count:
+            question += "\n" + tr("Er staan nog {number} kaarten in.", number=lane.count)
+        if self.app.confirm(question):
+            self.session.call(self.relation, "unlink", [lane.value[0]])
+            self.reload()
+            self.app.say(tr("Kolom verwijderd."), "good")
 
     def move(self) -> None:
         """Choose the column to move the card or the marked cards to."""

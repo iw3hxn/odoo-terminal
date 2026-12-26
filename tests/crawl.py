@@ -99,7 +99,9 @@ def main() -> int:
                     attempt(f"{where} {screen.kind} {size}", lambda: driver.send("RIGHT", "END", "HOME"))
             driver.term.resize(80, 24)
             attempt(f"{where} G", lambda: driver.send("g"))
+            attempt(f"{where} measures", lambda: driver.send("m", "HOME", " ", "DOWN", " ", "DOWN", " ", "ENTER", "RIGHT", "LEFT"))
         attempt(f"{where} F9", lambda: driver.send("F9"))
+        attempt(f"{where} copies", lambda: screen.copies())
 
     items = [(menu, label) for menu, label in app.menu_items() if needle in label.lower()]
     for menu, label in items:

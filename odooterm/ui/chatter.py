@@ -280,6 +280,13 @@ class ChatterScreen(Screen):
         self.top = top
         self.index = next((i for i, (first, _) in enumerate(self.spans) if first >= top), max(0, len(self.spans) - 1))
 
+    def copies(self):
+        message = self.message
+        if not message:
+            return []
+        text = html_to_text(message["body"]) or message["text"]
+        return [(tr("Tekst van dit bericht"), text), (tr("Met naam en datum"), f"{message['date']}  {clean(message['author'])}\n{text}")]
+
     # One message
 
     def message_menu(self, message: dict) -> None:

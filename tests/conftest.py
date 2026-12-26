@@ -25,6 +25,14 @@ def session():
     found.logout()
 
 
+@pytest.fixture(autouse=True)
+def own_clipboard(monkeypatch):
+    """The tests stay away from the clipboard of whoever runs them."""
+    for name in ("WAYLAND_DISPLAY", "DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+
 @pytest.fixture
 def driver(session, tmp_path):
     from harness import Driver

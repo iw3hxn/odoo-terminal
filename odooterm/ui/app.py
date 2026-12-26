@@ -15,7 +15,7 @@ from ..config import Config
 from ..i18n import tr
 from ..rpc import AuthFailed, OdooError, ServerError, Session, SessionExpired, TotpRequired
 from ..values import InputError, Locale, clean, clip, pad, width
-from . import work
+from . import clipboard, work
 from .actions import Actions
 from .chatter import ChatterScreen
 from .dialogs import Choice, Dialog, Message, Prompt
@@ -35,6 +35,7 @@ F5         Gegevens verversen
 ^D         Openstaand werk: activiteiten, berichten en gesprekken
 ^Y         Laatst geopende records
 ^X         Barcode scannen: opent wat erbij hoort, of telt producten op een order
+^K         Kopiëren naar het klembord: een waarde, een regel, een tabel of een link
 ^N         Nieuw record (in lijsten en formulieren)
 ^L         Scherm opnieuw tekenen
 ^Q         Afmelden; op het aanmeldscherm: stoppen
@@ -240,6 +241,8 @@ class App:
             self.goto()
         elif key == "^X" and self.session and self.session.uid:
             scan(self)
+        elif key == "^K" and self.session and self.session.uid:
+            clipboard.ask(self)
         elif key == "^D" and self.session and self.session.uid:
             self.show_work()
         elif key == "^Y" and self.session and self.session.uid:
