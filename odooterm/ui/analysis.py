@@ -378,9 +378,7 @@ class AnalysisScreen(LiveScreen):
             self.drill()
 
     def _switch(self) -> None:
-        modes = [m for m in (("list", tr("Lijst")), ("kanban", tr("Lijst")), ("calendar", tr("Agenda"))) if m[0] in self.views]
-        if any(m[0] == "list" for m in modes):
-            modes = [m for m in modes if m[0] != "kanban"]
+        modes = [m for m in self.app.actions.other_views(self, self.mode) if m[0] not in ("pivot", "graph")]
         mode = modes[0][0] if len(modes) == 1 else self.app.choose(tr("Weergave"), modes)
         if mode:
             self.app.actions.switch(self, mode)

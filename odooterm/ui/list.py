@@ -99,6 +99,7 @@ class Row:
 
 
 class ListScreen(LiveScreen):
+    board = False  #: draw the kanban view as cards in columns
     help = (Text("Typ een keuzecode voor een regel en druk op Enter: 2=Wijzigen 3=Kopiëren 4=Verwijderen "
                  "5=Tonen X=Markeren. Na een code springt de cursor naar de volgende regel, zo zet u er "
                  "snel meer. Enter zonder code opent de regel.\n/ of F7 zoekt en filtert, F8 groepeert. "
@@ -117,10 +118,8 @@ class ListScreen(LiveScreen):
         self.search = search or SearchState(app, action)
         views = dict((mode, view_id) for view_id, mode in reversed(action.get("views") or [(False, "list")]))
         self.views = views
-        self.mode = "list" if "list" in views or "kanban" not in views else "kanban"
-        wanted = [[views.get(self.mode) or False, self.mode]]
-        if self.mode == "list" and "kanban" in views:
-            wanted.append([views["kanban"] or False, "kanban"])
+        self.mode = "kanban" if "kanban" in views and (self.board or "list" not in views) else "list"
+        wanted = [[views[mode] or False, mode] for mode in ("list", "kanban") if mode in views] or [[False, "list"]]
         loaded = self.session.get_views(self.model, wanted, self.context, action.get("id") or None)
         self.metas = {**self.search.metas, **loaded["models"][self.model]["fields"]}
         self.root = arch.parse(loaded["views"][self.mode]["arch"])
@@ -639,7 +638,7 @@ class ListScreen(LiveScreen):
 
     def _choose_columns(self) -> None:
         items = [(c.name + str(i), clean(c.label)) for i, c in enumerate(self.columns)]
-        chosen = self.app.dialog(Choice(tr("Kolommen"), items, multi=True, marked=set(self.shown)))
+        chosen = self.app.dialog(Choice(tr("Velden op de kaarten") if self.board else tr("Kolommen"), items, multi=True, marked=set(self.shown)))
         if chosen:
             self.heading = None
             self.shown = chosen
@@ -697,13 +696,18 @@ class ListScreen(LiveScreen):
         context = {k: v for k, v in self.context.items() if not k.startswith("search_default_")}
         return {**self.action, "context": context}
 
+    def _new_context(self) -> dict:
+        """Extra default values for a new record."""
+        return {}
+
     def new(self) -> None:
         if not self.can_create:
             self.app.say(tr("In deze lijst kunt u geen nieuwe gegevens toevoegen."), "warn")
             return
         from .form import FormScreen
-        self.app.push(FormScreen(self.app, self.model, None, action=self._form_action(),
-                                 list_root=self._editable_root()))
+        action = self._form_action()
+        action["context"] = {**action["context"], **self._new_context()}
+        self.app.push(FormScreen(self.app, self.model, None, action=action, list_root=self._editable_root()))
 
     def _run_options(self) -> None:
         options, self.options = self.options, {}
@@ -768,7 +772,9 @@ class ListScreen(LiveScreen):
             if self.can_delete:
                 general.append((("delete",), tr("Verwijderen")))
         general += [(("export",), tr("Exporteren naar CSV")), (("import",), tr("Importeren uit CSV")),
-                    (("sort",), tr("Sorteren")), (("refresh",), tr("Automatisch verversen")), (("columns",), tr("Kolommen kiezen"))]
+                    (("refresh",), tr("Automatisch verversen"))]
+        general += [(("move",), tr("Verplaatsen naar")), (("columns",), tr("Velden op de kaarten"))] if self.board else \
+            [(("sort",), tr("Sorteren")), (("columns",), tr("Kolommen kiezen"))]
         if self.marked and self.can_multi_edit:
             general.insert(0, (("multi",), tr("Gemarkeerde regels wijzigen")))
         section(tr("Algemeen"), general)
@@ -802,14 +808,15 @@ class ListScreen(LiveScreen):
             self.edit_marked()
         elif kind == "refresh":
             self.choose_refresh()
+        elif kind == "move":
+            self.move()
         elif kind == "sort":
             self._to_headings()
         elif kind == "columns":
             self._choose_columns()
 
     def _other_modes(self) -> list[tuple[str, str]]:
-        labels = {"pivot": tr("Draaitabel"), "graph": tr("Grafiek"), "calendar": tr("Agenda")}
-        return [(mode, labels[mode]) for mode in labels if mode in self.views] if not self.select else []
+        return self.app.actions.other_views(self, "list") if not self.select and not self.dialog else []
 
     def _switch(self) -> None:
         modes = self._other_modes()

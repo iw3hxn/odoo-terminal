@@ -622,8 +622,7 @@ class AgendaScreen(LiveScreen):
         elif key == "F6" and self.can_create:
             self._new()
         elif key == "F11":
-            labels = {"list": tr("Lijst"), "pivot": tr("Draaitabel"), "graph": tr("Grafiek")}
-            mode = self.app.choose(tr("Weergave"), [(m, t) for m, t in labels.items() if m in self.views or m == "list"])
+            mode = self.app.choose(tr("Weergave"), self.app.actions.other_views(self, "calendar"))
             if mode:
                 self.app.actions.switch(self, mode)
         elif key == "ENTER" and self.lines and self.lines[self.index][1]:

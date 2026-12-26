@@ -144,6 +144,7 @@ class Actions:
         from .list import ListScreen
         from .analysis import AnalysisScreen
         from .agenda import AgendaScreen
+        from .kanban import KanbanScreen
 
         keep = {key: value for key, value in (extra or {}).items()
                 if key in ("active_id", "active_ids", "active_model")}
@@ -171,21 +172,33 @@ class Actions:
         elif modes[0] == "calendar":
             screen = AgendaScreen(self.app, action)
         else:
-            screen = ListScreen(self.app, action, dialog=dialog)
+            board = KanbanScreen(self.app, action) if modes[0] == "kanban" and not dialog else None
+            # cards without columns are easier to read as a list
+            screen = board if board and board.group else ListScreen(self.app, action, dialog=dialog)
         screen.on_close = on_close
         if action.get("target") == "main":
             self.app.home()
         self.app.push(screen)
 
+    def other_views(self, screen, current: str) -> list[tuple[str, str]]:
+        """The views to choose from with F11; everything can be shown as a list."""
+        labels = {"list": tr("Lijst"), "kanban": tr("Kanban"), "calendar": tr("Agenda"), "pivot": tr("Draaitabel"),
+                  "graph": tr("Grafiek")}
+        return [(mode, label) for mode, label in labels.items()
+                if mode != current and (mode in screen.views or mode == "list")]
+
     def switch(self, screen, mode: str) -> None:
         """Show the same data in another view (F11)."""
         from .agenda import AgendaScreen
         from .analysis import AnalysisScreen
+        from .kanban import KanbanScreen
         from .list import ListScreen
-        kinds = {"calendar": AgendaScreen, "pivot": AnalysisScreen, "graph": AnalysisScreen}
+        kinds = {"kanban": KanbanScreen, "calendar": AgendaScreen, "pivot": AnalysisScreen, "graph": AnalysisScreen}
         new = kinds.get(mode, ListScreen)(self.app, screen.action, search=screen.search)
         if mode in ANALYSIS:
             new.mode = mode
+        if mode == "kanban" and not new.group and not (new.search.ask_group() and new.group):
+            return
         new.on_close = screen.on_close
         self.app.replace(new)
 

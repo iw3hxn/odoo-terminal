@@ -25,6 +25,7 @@ be installed on the server.
 - **Lists** with searching, filters, favourites, grouping, totals, sorting, choice of columns and
   changing several lines at once
 - **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field
+- **Kanban boards** with a column per stage; cards move with `<` and `>`
 - **A calendar** drawn as a month or week, **pivot tables** and **charts** (bars, columns, lines, pie), all in text
 - **Messages, notes, activities, attachments and chat**, with a counter on every screen for what is new
 - **Reports**: a print preview as text, from where the PDF can be saved or printed
@@ -106,7 +107,7 @@ ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
 | `F7` / `F8` | List: search / group. Form: previous / next |
 | `F9` | All buttons, reports and actions |
 | `F10` | Messages, notes, activities and attachments |
-| `F11` | Other view: list, pivot, graph, calendar |
+| `F11` | Other view: list, kanban, calendar, pivot, graph |
 | `F12` or `Esc` | One step back |
 | `Ctrl+G` | Straight to a menu: type a few words |
 | `Ctrl+D` | Open work: your activities, messages and conversations |
@@ -164,6 +165,17 @@ program looks for news every half a minute while you are not typing; an open con
 `F9` lists the reports of a record. The preview shows the text, with less empty space between the columns if the page is
 wider than the screen. `P` sends the real document to a printer and `S` saves it. With several printers you choose one,
 starting at the one used last.
+
+### Kanban
+
+Where Odoo starts with a board, such as the CRM pipeline, you get one: a column per stage, with the number of cards and
+the expected revenue above it. In other lists `F11` shows the records as a board, with a column for each value of the
+field you choose; `F8` picks another field.
+
+`←` `→` go to another column and `↑` `↓` to another card; Enter opens it. `<` and `>` move the card to the next column
+and `M` to one you choose. Mark cards with the space bar to move them together. `-` folds a column, `+` unfolds it, `F6`
+makes a new record in the current column, `K` chooses what the cards show and `L` switches to a plain list. You can only
+move cards if Odoo lets you change that field: the state of an order changes with its buttons.
 
 ### Calendar and charts
 
@@ -237,7 +249,7 @@ user = jane
   left out; a button that still leads to one says so on the status line.
 - Viewing images, and formatting in texts: a formatted text that you change here becomes plain text.
 - Changing the definition of "Properties".
-- Kanban boards are shown as a list; change the stage with Enter on the status line.
+- Changing the order of the cards within a column of a kanban board.
 
 ## Problems
 

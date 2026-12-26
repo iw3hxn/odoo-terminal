@@ -419,6 +419,89 @@ def test_settings_open_on_the_right_tab(driver):
     assert pages.pages[screen.pages[id(pages)]].name == "sale_management"
 
 
+@pytest.fixture
+def board(driver, session):
+    """A pipeline with one lead of its own, in the first stage."""
+    screen = open_action(driver, "crm.crm_lead_action_pipeline")
+    stages = session.call("crm.stage", "search", [], order="sequence, id")
+    lead = session.call("crm.lead", "create", {"name": "Kaart een", "type": "opportunity", "stage_id": stages[0],
+                                               "user_id": session.uid, "expected_revenue": 1234, "priority": "2"})
+    screen.search.facets.append(screen.search.field_facet(screen.search.search.fields[0], "Kaart"))
+    screen._changed(True)
+    yield screen, stages, lead
+    session.call("crm.lead", "unlink", session.call("crm.lead", "search", [["name", "like", "Kaart"]],
+                                                     context={"active_test": False}))
+
+
+def test_kanban_moves_a_card(driver, session, board):
+    screen, stages, lead = board
+    stage = lambda: session.call("crm.lead", "read", [lead], ["stage_id"])[0]["stage_id"][0]
+    text = driver.send("IDLE")
+    assert type(screen).__name__ == "KanbanScreen" and "┼" in text and "Kaart een" in text and "**" in text
+    assert len(screen.lanes) == len(stages)  # empty columns too
+    assert screen.current.data["id"] == lead
+    driver.send(">")
+    assert stage() == stages[1] and screen.lane == 1 and screen.current.data["id"] == lead
+    driver.send("<")
+    assert stage() == stages[0] and screen.lane == 0
+    driver.send("m", f"={screen.lanes[2].label}", "ENTER")
+    assert stage() == stages[2] and screen.lane == 2
+
+
+def test_kanban_moves_marked_cards(driver, session, board):
+    screen, stages, lead = board
+    session.call("crm.lead", "copy", [lead], {"name": "Kaart twee", "stage_id": stages[0]})
+    driver.send("F5", "HOME", " ", " ")
+    assert len(screen.marked) == 2
+    driver.send(">")
+    assert not screen.marked and [lane.count for lane in screen.lanes[:2]] == [0, 2]
+
+
+def test_kanban_folds_columns_and_starts_a_record_there(driver, session, board):
+    screen, stages, lead = board
+    driver.send("-")
+    assert screen.lanes[0].folded and screen.current is None
+    driver.send("F5")
+    assert screen.lanes[0].folded  # stays folded
+    driver.send("ENTER")
+    assert not screen.lanes[0].folded and screen.current.data["id"] == lead
+    driver.send("RIGHT", "F6")
+    assert driver.app.screen.record.data["stage_id"]["id"] == stages[1]
+
+
+def test_kanban_and_list_share_the_search(driver, board):
+    screen, _, lead = board
+    driver.send("l")
+    listed = driver.app.screen
+    assert type(listed).__name__ == "ListScreen" and [row.data["id"] for row in listed.rows] == [lead]
+    driver.send("F11", "=Kanban", "ENTER")
+    assert type(driver.app.screen).__name__ == "KanbanScreen" and driver.app.screen.total == 1
+
+
+def test_kanban_by_a_field_that_cannot_change(driver, session):
+    open_action(driver, "sale.action_orders").search.group_by = ["state"]
+    driver.do(lambda: driver.app.actions.switch(driver.app.screen, "kanban"))
+    screen = driver.app.screen
+    driver.send("IDLE")
+    assert not screen.can_move and "< >" not in dict(screen.keys())
+    before = [lane.count for lane in screen.lanes]
+    assert "niet" in driver.send(">") and [lane.count for lane in screen.lanes] == before
+
+
+def test_kanban_without_a_grouping_is_a_list(driver):
+    assert type(open_action(driver, "contacts.action_contacts")).__name__ == "ListScreen"
+
+
+def test_kanban_fits_every_window(driver, board):
+    screen = board[0]
+    for size in (40, 12), (60, 20), (80, 24), (200, 60):
+        driver.term.resize(*size)
+        for key in ["RIGHT"] * len(screen.lanes) + ["-", "LEFT", "+"]:
+            driver.send(key)
+            assert screen.lane in [number for number, *_ in screen.shape]
+            assert sum(size for *_, size in screen.shape) < driver.term.columns
+
+
 def test_calendar_and_analysis(driver, session):
     screen = open_action(driver, "calendar.action_calendar_event")
     assert type(screen).__name__ == "AgendaScreen"

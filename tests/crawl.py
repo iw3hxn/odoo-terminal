@@ -18,6 +18,7 @@ from harness import Driver
 
 from odooterm.rpc import Session
 from odooterm.ui.agenda import AgendaScreen
+from odooterm.ui.kanban import KanbanScreen
 from odooterm.ui.analysis import AnalysisScreen
 from odooterm.ui.form import FormScreen
 from odooterm.ui.list import ListScreen
@@ -74,6 +75,8 @@ def main() -> int:
         if isinstance(screen, AgendaScreen):
             for keys in ("TAB", "TAB", "DOWN", "RIGHT", "PGDN"), ("w", "TAB", "TAB", "UP", "LEFT", "PGUP"), ("l", "DOWN", "w"), ("l",):
                 attempt(f"{where} {keys}", lambda: driver.send(*keys))
+        if isinstance(screen, KanbanScreen):
+            attempt(f"{where} columns", lambda: driver.send("END", "HOME", *["RIGHT", "PGDN"] * 8, "-", "LEFT", "RIGHT", "+", " ", " "))
         if isinstance(screen, AnalysisScreen):
             if screen.mode == "pivot":
                 attempt(f"{where} G", lambda: driver.send("g"))

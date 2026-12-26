@@ -370,13 +370,17 @@ class Session:
             return self.call(model, "formatted_read_group", domain, by, aggregates, context=context)
         names = {f"a{number}": spec for number, spec in enumerate(aggregates) if spec != "__count"}
         fields = [f"{name}:{spec.split(':')[1]}({spec.split(':')[0]})" for name, spec in names.items()]
-        rows = self.call(model, "read_group", domain, fields, by, lazy=False, context=context)
+        # Odoo 18 only adds the empty groups in its lazy mode, which has another name for the count
+        lazy = len(by) == 1 and bool((context or {}).get("read_group_expand"))
+        count = f"{by[0].split(':')[0]}_count" if lazy else "__count"
+        rows = self.call(model, "read_group", domain, fields, by, lazy=lazy, context=context)
         result = []
         for row in rows:
             ranges = row.get("__range") or {}
             group = {key: [ranges[key]["from"], row[key]] if ranges.get(key) else row[key] for key in by}
             group.update({spec: row.get(name) for name, spec in names.items()})
-            result.append({**group, "__count": row.get("__count", 0), "__extra_domain": row.get("__domain") or []})
+            result.append({**group, "__count": row.get(count, 0), "__extra_domain": row.get("__domain") or [],
+                           **({"__fold": row["__fold"]} if "__fold" in row else {})})
         return result
 
     def button(self, model: str, method: str, args: list, context: dict | None = None) -> Any:
