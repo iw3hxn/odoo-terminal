@@ -14,7 +14,7 @@ from ..record import _strip_context
 from ..values import NUMERIC, X2MANY, clean, clip, display, label_of, pad, width
 from . import charts
 from .dialogs import Choice, Lookup
-from .screen import Screen
+from .screen import LiveScreen
 from .search import SearchState
 
 OPTIONS = {"2": "Wijzigen", "3": "Kopiëren", "4": "Verwijderen", "5": "Tonen", "X": "Markeren"}
@@ -98,12 +98,14 @@ class Row:
     offset: int = 0
 
 
-class ListScreen(Screen):
+class ListScreen(LiveScreen):
     help = (Text("Typ een keuzecode voor een regel en druk op Enter: 2=Wijzigen 3=Kopiëren 4=Verwijderen "
                  "5=Tonen X=Markeren. Na een code springt de cursor naar de volgende regel, zo zet u er "
-                 "snel meer. Enter zonder code opent de regel.\n/ of F7 zoekt en filtert, F8 groepeert, S "
-                 "sorteert, ←→ schuift de kolommen, K kiest kolommen, ^E exporteert naar CSV. F9 toont "
-                 "alle opdrachten voor de gemarkeerde regels. A markeert alles op het scherm."))
+                 "snel meer. Enter zonder code opent de regel.\n/ of F7 zoekt en filtert, F8 groepeert. "
+                 "S of < en > gaat naar de kolomkoppen: ←→ kiest een kolom, Enter sorteert en nog eens "
+                 "Enter draait de volgorde om.\n←→ schuift de kolommen, K kiest kolommen, ^E exporteert "
+                 "naar CSV. R ververst de lijst vanzelf. A markeert alles op het scherm, F2 wijzigt een veld in "
+                 "alle gemarkeerde regels en F9 toont alle opdrachten ervoor."))
 
     def __init__(self, app, action: dict, *, dialog: bool = False, search: SearchState | None = None,
                  select: bool = False, multi: bool = False) -> None:
@@ -125,7 +127,7 @@ class ListScreen(Screen):
         self.toolbar = loaded["views"][self.mode].get("toolbar") or {}
         models = {**loaded["models"], self.model: {"fields": self.metas}}
         self.fields = arch.collect_fields(self.root, self.model, models)
-        self.columns = [c for c in arch.list_columns(self.root, self.metas, self.fields, self.model)
+        self.columns = [c for c in arch.list_columns(self.root, self.metas, self.model)
                         if not expr.test(c.hidden, self.search.names())]
         if not self.columns:
             name = "display_name"
@@ -148,6 +150,9 @@ class ListScreen(Screen):
         self.can_create = self.root.flag("create", True) and self.context.get("create", True) is not False
         self.can_delete = self.root.flag("delete", True) and self.context.get("delete", True) is not False
         self.can_edit = self.root.flag("edit", True) and self.context.get("edit", True) is not False
+        #: Odoo decides per list whether several lines may be changed at once
+        self.can_multi_edit = self.can_edit and not select and self.root.flag("multi_edit")
+        self.heading: int | None = None  #: the column under the cursor while it is on the headings
         self.rows: list[Row] = []
         self.options: dict[int, str] = {}
         self.marked: dict[int, None] = {}
@@ -174,6 +179,17 @@ class ListScreen(Screen):
     def order(self) -> str | None:
         return self.search.order or self.root.get("default_order") or None
 
+    @property
+    def orders(self) -> list[tuple[str, bool]]:
+        """The order as (field, descending)."""
+        parts = [part.split() for part in (self.order or "").split(",")]
+        return [(part[0], "desc" in map(str.lower, part[1:])) for part in parts if part]
+
+    @property
+    def editing(self) -> bool:
+        """On the headings Esc goes back to the lines instead of closing the list."""
+        return self.heading is not None
+
     def visible_columns(self) -> list[arch.Column]:
         return [c for i, c in enumerate(self.columns) if c.name + str(i) in self.shown] or self.columns[:1]
 
@@ -192,6 +208,13 @@ class ListScreen(Screen):
             self.rows = [Row("record", record) for record in result["records"]]
         self.index = max(0, min(self.index, len(self.rows) - 1))
         self._load_sums(domain)
+
+    def fetch(self) -> None:
+        """Fetch the lines again and stay on the same record."""
+        before = self.current.data.get("id") if self.current and self.current.kind == "record" else None
+        self.reload()
+        self.index = next((i for i, row in enumerate(self.rows) if before and row.kind == "record"
+                           and row.data["id"] == before), self.index)
 
     def _read(self, domain: list, offset: int, limit: int) -> dict:
         return self.session.call(self.model, "web_search_read", domain, arch.spec(self.fields, self.search.names()),
@@ -233,8 +256,7 @@ class ListScreen(Screen):
     def _group_label(self, name: str, value: Any) -> str:
         meta = self.metas.get(name.split(".")[0], {})
         if value is False or value is None or value == "":
-            return tr("Ja") if value and meta.get("type") == "boolean" else \
-                tr("Nee") if meta.get("type") == "boolean" else tr("Geen")
+            return tr("Nee") if meta.get("type") == "boolean" else tr("Geen")
         if isinstance(value, (list, tuple)):
             return clean(value[-1])
         if meta.get("type") == "boolean":
@@ -272,12 +294,16 @@ class ListScreen(Screen):
             self.reload()
 
     def keys(self):
+        if self.heading is not None:
+            return [("←→", tr("Kolom")), ("Enter", tr("Sorteren")), ("Esc", tr("Terug naar de regels"))]
         if self.select:
             keys = [("Enter", tr("Kiezen")), ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F12", tr("Terug"))]
             return [(tr("Spatie"), tr("Markeren")), *keys] if self.multi else keys
         keys = [("Enter", tr("Openen")), ("F7", tr("Zoeken")), ("F8", tr("Groeperen")), ("F9", tr("Acties")), ("F5", tr("Verversen"))]
         if self.can_create:
             keys.insert(1, ("F6", tr("Nieuw")))
+        if self.marked and self.can_multi_edit:
+            keys.insert(1, ("F2", tr("Gemarkeerde wijzigen")))
         if self._other_modes():
             keys.append(("F11", tr("Weergave")))
         return [*keys, ("PgUp/PgDn", tr("Bladeren")), ("F3", tr("Menu")), ("F12", tr("Terug"))]
@@ -317,16 +343,26 @@ class ListScreen(Screen):
             if row.kind == "group":
                 samples.append([""] + [self._group_sum(row, c) for c in fields[1:]])
         self.left = max(0, min(self.left, len(fields) - 1))
-        sizes, more = fit_columns([clean(c.label) for c in fields], samples or [[""] * len(fields)],
-                                  [c.fixed for c in fields], columns - 7, self.left)
+        arrows = self._arrows(fields)
+        labels = [clean(c.label) + arrow for c, arrow in zip(fields, arrows)]
+
+        def fit():
+            return fit_columns(labels, samples or [[""] * len(fields)], [c.fixed for c in fields], columns - 7, self.left)
+        if self.heading:
+            self.left = min(self.left, self.heading - 1)
+        sizes, more = fit()
+        while self.heading and self.left < self.heading - 1 and self.heading not in dict(sizes):
+            self.left += 1
+            sizes, more = fit()
         if not self.select:
             term.put(top, 1, "  ".join(f"{k}={tr(v)}" for k, v in OPTIONS.items()), "dim")
         y = top + 1
         term.put(y, 1, tr("Opt") if not self.select else "", "head")
         x = 5
         for index, size in sizes:
-            label = pad(clean(fields[index].label), size, right=fields[index].numeric)
-            term.put(y, x, label, "head")
+            arrow = arrows[index]
+            label = pad(clip(clean(fields[index].label), size - width(arrow)) + arrow, size, right=fields[index].numeric)
+            term.put(y, x, label, "cursor" if index == self.heading else "head")
             x += size + 1
         if more:
             term.put(y, columns - 1, "»", "bright")
@@ -345,6 +381,12 @@ class ListScreen(Screen):
                 term.put(bottom - 1, x, pad(self._sum_text(fields[index]), size, right=True), "bright")
                 x += size + 1
         self._draw_footer(term, bottom, columns)
+
+    def _arrows(self, fields: list[arch.Column]) -> list[str]:
+        """Per column the sign that shows the order of the list."""
+        orders = self.orders[:1]
+        return ["" if (c.name, True) not in orders and (c.name, False) not in orders else
+                " ▼" if orders[0][1] else " ▲" for c in fields]
 
     def _draw_chart(self, term, y: int, height: int) -> None:
         """The chart on the card of the current line, below the list."""
@@ -371,7 +413,8 @@ class ListScreen(Screen):
             pages = -(-self.total // max(1, self.page))
             page = self.offset // max(1, self.page) + 1
             first, last = self.offset + 1, self.offset + len(self.rows)
-            text = tr("{first}-{last} van {total}", first=first, last=last, total=self.total) + "   " + tr("Bladzijde {page} van {pages}", page=page, pages=pages)
+            text = tr("{first}-{last} van {total}", first=first, last=last, total=self.total) + "   " + \
+                tr("Bladzijde {page} van {pages}", page=page, pages=pages)
             text += "" if last < self.total else "   " + tr("Einde")
         else:
             text = ""
@@ -439,6 +482,8 @@ class ListScreen(Screen):
 
     def handle(self, key):
         row = self.current
+        if self.heading is not None and self._handle_heading(key):
+            return
         if key == "DOWN":
             if self.index + 1 < len(self.rows):
                 self.index += 1
@@ -466,14 +511,19 @@ class ListScreen(Screen):
         elif key in ("LEFT", "RIGHT"):
             self.left = max(0, self.left + (1 if key == "RIGHT" else -1))
         elif key == "F5":
-            self.reload()
+            self.refresh()
         elif key in ("F7", "/"):
             self._changed(self.search.ask())
         elif key == "F8":
-            self.expanded.clear()
-            self._changed(self.search.ask_group())
-        elif key.lower() == "s":
-            self._sort()
+            if self.search.ask_group():
+                self.expanded.clear()
+                self._changed(True)
+        elif key.lower() == "s" or key in ("<", ">"):
+            self._to_headings()
+        elif key.lower() == "r" and not self.select:
+            self.choose_refresh()
+        elif key == "F2" and not self.select:
+            self.edit_marked()
         elif key.lower() == "k":
             self._choose_columns()
         elif key == "ENTER":
@@ -512,6 +562,7 @@ class ListScreen(Screen):
         if changed:
             self.offset = self.index = self.top = 0
             self.marked, self.options = {}, {}
+            self.heading = None
             self.reload()
 
     def _page(self, step: int) -> None:
@@ -535,21 +586,62 @@ class ListScreen(Screen):
             self.options.pop(row.data["id"], None)
         self.index = min(self.index + 1, len(self.rows) - 1)
 
-    def _sort(self) -> None:
-        items = [(c.name, clean(c.label)) for c in self.visible_columns() if c.meta.get("sortable")]
-        name = self.app.choose(tr("Sorteren op"), items)
-        if not name:
+    def _to_headings(self) -> None:
+        """Move the cursor to the headings, on the column the list is sorted by."""
+        fields = self.visible_columns()
+        sortable = [i for i, c in enumerate(fields) if c.meta.get("sortable")]
+        if not sortable:
+            self.app.say(tr("Deze lijst kunt u niet sorteren."), "warn")
             return
-        way = self.app.choose(tr("Volgorde"), [("asc", tr("Oplopend (A-Z, 0-9)")), ("desc", tr("Aflopend (Z-A, 9-0)"))])
-        if way:
-            self.search.order = f"{name} {way}"
-            self.offset = self.index = 0
-            self.reload()
+        arrows = self._arrows(fields)
+        self.heading = next((i for i in sortable if arrows[i]), sortable[0])
+
+    def _handle_heading(self, key: str) -> bool:
+        """Keys on the headings; any other key goes back to the lines and does its usual work."""
+        if key in ("LEFT", "RIGHT", "<", ">"):
+            fields = self.visible_columns()
+            sortable = [i for i, c in enumerate(fields) if c.meta.get("sortable")]
+            ahead = [i for i in sortable if i > self.heading] if key in ("RIGHT", ">") else \
+                [i for i in reversed(sortable) if i < self.heading]
+            self.heading = ahead[0] if ahead else self.heading
+        elif key == "ENTER" or key.lower() == "s":
+            self._sort(self.visible_columns()[self.heading].name)
+        else:
+            self.heading = None
+            return key in ("ESC", "F12", "UP", "DOWN")
+        return True
+
+    def _sort(self, name: str) -> None:
+        """Sort by a field, or turn the order around; like in the browser the earlier order comes second."""
+        orders = self.orders
+        down = not orders[0][1] if orders and orders[0][0] == name else False
+        orders = [(name, down), *(order for order in orders if order[0] != name)]
+        self.search.order = ", ".join(f"{field} {'desc' if down else 'asc'}" for field, down in orders)
+        self.offset = self.index = 0
+        self.reload()
+
+    def edit_marked(self) -> None:
+        """Change one field of all marked lines."""
+        if not self.can_multi_edit:
+            self.app.say(tr("Odoo staat in deze lijst niet toe dat u meer regels tegelijk wijzigt."), "warn")
+        elif not self.marked:
+            self.app.say(tr("Markeer eerst regels met de spatiebalk."), "warn")
+        else:
+            from .multiedit import MultiEdit
+            ids = MultiEdit(self).run()
+            if ids:
+                # what no longer matches the search must not stay marked out of sight
+                left = self.session.call(self.model, "search", expr.join(self.search.domain(), [["id", "in", list(self.marked)]]),
+                                         context=self.call_context)
+                self.marked = {i: None for i in self.marked if i in left}
+                self.app.say(tr("{number} regel(s) gewijzigd.", number=len(ids)), "good")
+                self.reload()
 
     def _choose_columns(self) -> None:
         items = [(c.name + str(i), clean(c.label)) for i, c in enumerate(self.columns)]
         chosen = self.app.dialog(Choice(tr("Kolommen"), items, multi=True, marked=set(self.shown)))
         if chosen:
+            self.heading = None
             self.shown = chosen
             self.reload()
 
@@ -639,7 +731,8 @@ class ListScreen(Screen):
     def _delete(self, ids: list[int]) -> None:
         if not self.can_delete:
             self.app.say(tr("In deze lijst kunt u niets verwijderen."), "warn")
-        elif (number := len(ids)) and self.app.confirm(tr("{number} record(s) definitief verwijderen?", number=number), tr("Verwijderen"), tr("Behouden")):
+        elif ids and self.app.confirm(tr("{number} record(s) definitief verwijderen?", number=len(ids)),
+                                      tr("Verwijderen"), tr("Behouden")):
             self.session.call(self.model, "unlink", ids, context=self.call_context)
             self.marked = {i: None for i in self.marked if i not in ids}
             self.app.say(tr("{number} verwijderd.", number=len(ids)), "good")
@@ -675,7 +768,9 @@ class ListScreen(Screen):
             if self.can_delete:
                 general.append((("delete",), tr("Verwijderen")))
         general += [(("export",), tr("Exporteren naar CSV")), (("import",), tr("Importeren uit CSV")),
-                    (("sort",), tr("Sorteren")), (("columns",), tr("Kolommen kiezen"))]
+                    (("sort",), tr("Sorteren")), (("refresh",), tr("Automatisch verversen")), (("columns",), tr("Kolommen kiezen"))]
+        if self.marked and self.can_multi_edit:
+            general.insert(0, (("multi",), tr("Gemarkeerde regels wijzigen")))
         section(tr("Algemeen"), general)
         number = len(ids)
         count = tr("{number} gemarkeerd", number=number) if self.marked else tr("huidige regel") if ids else tr("lijst")
@@ -703,8 +798,12 @@ class ListScreen(Screen):
             self.export()
         elif kind == "import":
             self.import_csv()
+        elif kind == "multi":
+            self.edit_marked()
+        elif kind == "refresh":
+            self.choose_refresh()
         elif kind == "sort":
-            self._sort()
+            self._to_headings()
         elif kind == "columns":
             self._choose_columns()
 
@@ -732,7 +831,7 @@ class ListScreen(Screen):
         while True:
             result = self._read(domain, offset, 500)
             for record in result["records"]:
-                writer.writerow([self._export_value(record.get(c.name), c, record) for c in columns])
+                writer.writerow([self._export_value(record.get(c.name), c) for c in columns])
             offset += len(result["records"])
             self.app.busy(tr("{offset} van {length}", offset=offset, length=result['length']))
             if not result["records"] or offset >= result["length"]:
@@ -740,7 +839,7 @@ class ListScreen(Screen):
         name = clean(self.title).replace(" ", "_").lower() or "export"
         self.app.actions.save_file(buffer.getvalue().encode("utf-8-sig"), f"{name}.csv")
 
-    def _export_value(self, value: Any, column: arch.Column, record: dict) -> str:
+    def _export_value(self, value: Any, column: arch.Column) -> str:
         kind = column.meta["type"]
         if kind in NUMERIC:
             return "" if value in (None, False) and value != 0 else self.app.locale.number(

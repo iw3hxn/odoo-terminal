@@ -77,7 +77,7 @@ def wrap(text: str, size: int) -> list[str]:
             if line:
                 lines.append(line)
             while width(word) > size:
-                part = clip(word, size, mark=False)
+                part = clip(word, size, mark=False) or word[0]  # one wide character can be too wide
                 lines.append(part)
                 word = word[len(part):]
             line = word
@@ -333,7 +333,7 @@ def display(value: Any, meta: dict, locale: Locale, *, widget: str = "", currenc
         return clean(value) if value else ""
     if kind in NUMERIC:
         if value is None or value is False:
-            return "" if kind != "monetary" else ""
+            return ""
         if widget in ("float_time", "timesheet_uom", "timesheet_uom_no_toggle"):
             return locale.hours(value)
         if widget == "percentage":

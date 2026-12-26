@@ -286,7 +286,8 @@ def test_sending_a_quotation_by_mail(driver):
 def test_print_preview_as_text(driver, tmp_path):
     new_order(driver)
     text = driver.send("F9", "=offerte / order", "ENTER")
-    assert "Offerte" in text and "140,00" in text and "S=Bewaren" in text
+    assert "Offerte" in text and "S=Bewaren" in text
+    assert "140,00" in driver.send("F9", "=offerte / order", "ENTER", "PGDN")  # fits, though the page is wider
 
 
 def test_switching_company_leaves_the_previous_one_out(driver, session):
@@ -701,3 +702,238 @@ def test_printing_goes_wrong(driver, fake_cups):
     with pytest.raises(OdooError):
         driver.term.keys.append("P")
         show(b"hello", "note.txt")
+
+
+def session_order(driver, screen, limit):
+    return driver.app.session.call(screen.model, "search", screen.search.domain(), order=screen.order, limit=limit,
+                                   context=screen.call_context)
+
+
+def test_sorting_by_heading(driver):
+    screen = open_action(driver, "contacts.action_contacts")
+    driver.send("IDLE")
+    assert screen.heading is None
+    names = [c.name for c in screen.visible_columns()]
+    driver.send("S")
+    assert screen.heading is not None
+    driver.send(*["LEFT"] * 10, "RIGHT")
+    column = names[screen.heading]
+    assert "▲" in driver.send("ENTER", "IDLE") and screen.orders[0] == (column, False)
+    assert "▼" in driver.send("ENTER", "IDLE") and screen.orders[0] == (column, True)
+    ids = [row.data["id"] for row in screen.rows]
+    assert ids == session_order(driver, screen, len(ids))
+    driver.send("ESC")
+    assert screen.heading is None and driver.app.screen is screen
+    driver.send(">", "DOWN", "DOWN")
+    assert screen.heading is None and screen.index == 1
+    driver.send("S", "RIGHT", "ENTER", "ESC")
+    assert [name for name, _ in screen.orders[:2]] == [names[names.index(column) + 1], column]  # the earlier order is second
+
+
+@pytest.fixture
+def partners(session):
+    ids = session.call("res.partner", "create", [{"name": f"Zz test {n}", "is_company": True} for n in range(3)])
+    yield ids
+    session.call("res.partner", "unlink", ids)
+
+
+def partner_list(driver, ids):
+    action = driver.app.session.load_action("contacts.action_contacts")
+    driver.do(lambda: driver.app.actions.run({**action, "context": {}, "domain": [["id", "in", ids]],
+                                              "views": [[False, "list"], [False, "form"]]}))
+    driver.send("IDLE")
+    return driver.app.screen
+
+
+def test_change_several_lines(driver, session, partners):
+    screen = partner_list(driver, partners)
+    assert "F2" not in dict(screen.keys())
+    driver.send("F2")
+    assert "arkeer" in driver.app.status
+    driver.send(" ", " ")
+    marked = list(screen.marked)
+    assert len(marked) == 2 and "F2" in dict(screen.keys())
+
+    def change(field, *keys):
+        label = next(c.label for c in screen.columns if c.name == field)
+        return driver.send("F2", f"={label}", "ENTER", *keys)
+
+    change("email", "=info@example.com", "ENTER", "ENTER")  # not confirmed
+    assert not any(row["email"] for row in session.call("res.partner", "read", partners, ["email"]))
+    change("email", "=info@example.com", "ENTER", "RIGHT", "ENTER")
+    rows = {row["id"]: row["email"] for row in session.call("res.partner", "read", partners, ["email"])}
+    assert [rows[i] for i in partners if i in marked] == ["info@example.com"] * 2
+    assert [rows[i] for i in partners if i not in marked] == [False]
+    assert list(screen.marked) == marked and "2" in driver.app.status
+
+
+def test_change_several_lines_only_where_odoo_allows_it(driver):
+    screen = open_action(driver, "base.action_country")
+    driver.send("IDLE")
+    driver.send(" ", "F2")
+    assert not screen.can_multi_edit and not driver.app.dialogs and driver.app.status
+
+
+def test_tags_are_added(driver, session, partners):
+    old, new = session.call("res.partner.category", "create", [{"name": "Zz old"}, {"name": "Zz new"}])
+    session.call("res.partner", "write", partners[:1], {"category_id": [[4, old]]})
+    screen = partner_list(driver, partners)
+    driver.send("A")
+    label = next(c.label for c in screen.columns if c.name == "category_id")
+    driver.send("F2", f"={label}", "ENTER", "=Zz new", " ", "ENTER", "RIGHT", "ENTER")
+    rows = session.call("res.partner", "read", partners, ["category_id"])
+    session.call("res.partner.category", "unlink", [old, new])
+    assert sorted(sorted(row["category_id"]) for row in rows) == sorted([sorted([old, new]), [new], [new]])
+
+
+def test_records_opened_last(driver, session, partners):
+    screen = partner_list(driver, partners)
+    driver.send("^Y")
+    assert driver.app.status  # nothing yet
+    driver.send("ENTER", "IDLE")
+    first = driver.app.screen.record.id
+    driver.send("F12", "DOWN", "ENTER", "IDLE")
+    second = driver.app.screen.record.id
+    assert first != second and driver.app.recent[0][:2] == ("res.partner", second)
+    driver.send("F12", "F12", "^Y", "DOWN", "ENTER", "IDLE")
+    assert driver.app.screen.record.id == first
+    assert [row[1] for row in driver.app.recent] == [first, second]
+    assert screen not in driver.app.stack
+
+
+@pytest.fixture
+def colleague(session):
+    """Another user, with a conversation with the user of the tests."""
+    from conftest import DB, URL
+    from odooterm.rpc import Session
+    name = f"zz{os.getpid()}"
+    group = "group_ids" if session.major >= 19 else "groups_id"
+    user = session.call("res.users", "create", [{"name": "Zz Colleague", "login": name, "password": name + "!Aa1"}])[0]
+    internal = session.call("res.users", "read", [session.uid], [group])[0][group]
+    session.call("res.users", "write", [user], {group: [[6, 0, internal]]})
+    other = Session(URL, DB)
+    other.login(name, name + "!Aa1")
+    yield other
+    other.logout()
+    session.call("res.users", "write", [user], {"active": False})
+
+
+def test_new_chat_message(driver, session, colleague):
+    from odooterm.ui.chatter import ChatScreen, _id, request_store
+    app = driver.app
+    driver.send("IDLE")
+    before = app.work
+    me = session.info["partner_id"]
+    if session.major < 19:
+        store = colleague.call("discuss.channel", "channel_get", partners_to=[me])
+    else:
+        store = request_store(colleague, "/discuss/get_or_create_chat", {"partners_to": [me]})
+    answers = [_id(a["channel"]) for a in store.get("DataResponse") or [] if a.get("channel")]
+    channel = (answers or [_id(c) for c in store.get("discuss.channel") or []])[0]
+
+    def write(text):
+        colleague.call("discuss.channel", "message_post", [channel], body=text, message_type="comment",
+                       subtype_xmlid="mail.mt_comment")
+
+    open_action(driver, "contacts.action_contacts")
+    write("Hello")
+    app.work_at -= 60
+    text = driver.send("IDLE", "IDLE")
+    assert app.work["chats"][channel][1] == before["chats"].get(channel, ("", 0))[1] + 1
+    assert "nieuw" in text.split("\n")[0] and "Zz Colleague" in app.status and driver.term.bells == 1
+    driver.send("^D", "=Colleague", "ENTER", "IDLE")
+    assert isinstance(app.screen, ChatScreen)
+    write("Second")
+    assert "Second" in driver.send("IDLE", "IDLE")  # an open conversation updates itself
+    driver.send("F12", "F12", "IDLE")
+    assert channel not in app.work["chats"]
+
+
+def test_no_answer_while_waiting(driver):
+    """Looking for news must never disturb the user."""
+    driver.send("IDLE")
+    old, app = driver.app.work, driver.app
+    app.work_at -= 60
+    url, app.session.url = app.session.url, "http://127.0.0.1:1"
+    try:
+        driver.send("IDLE")
+    finally:
+        app.session.url = url
+    assert app.work == old and not driver.app.status
+
+
+def test_open_activities(driver, session, partners):
+    driver.send("IDLE")
+    kind = session.call("mail.activity.type", "search", [], limit=1)[0]
+    model = session.call("ir.model", "search", [["model", "=", "res.partner"]])[0]
+    session.call("mail.activity", "create", [{"res_model_id": model, "res_id": partners[1], "activity_type_id": kind,
+                                              "date_deadline": "2020-01-01", "user_id": session.uid}])
+    text = driver.send("F5", "IDLE", "IDLE")
+    assert "te laat" in text and "F10" in text
+    group = next(g for g in driver.app.work["activities"] if g["model"] == "res.partner")
+    driver.send("F10", f"={group['name']}:", "ENTER", "IDLE")
+    assert partners[1] in [row.data["id"] for row in driver.app.screen.rows]
+
+
+def test_list_refreshes_itself(driver, session, partners):
+    screen = partner_list(driver, partners)
+    driver.send("DOWN", "R", "=30 sec", "ENTER")
+    assert screen.every == 30 and screen.fetched_at in driver.send("IDLE").split("\n")[1]
+    current = screen.current.data["id"]
+    first = next(i for i in partners if i != current)
+    session.call("res.partner", "write", [first], {"name": "Aa test"})
+    driver.send("IDLE")
+    assert "Aa test" not in driver.send("IDLE")  # not yet
+    screen.fetched -= 60
+    text = driver.send("IDLE", "IDLE")
+    assert "Aa test" in text and screen.current.data["id"] == current
+    screen.fetched -= 60
+    rows, url = len(screen.rows), session.url
+    session.url = "http://127.0.0.1:1"
+    try:
+        assert "Aa test" in driver.send("IDLE", "IDLE") and len(screen.rows) == rows  # the old data stay
+    finally:
+        session.url = url
+    driver.send("R", "=uit", "ENTER")
+    assert screen.every == 0
+
+
+@pytest.mark.parametrize("xmlid", ["account.action_account_invoice_report_all", "calendar.action_calendar_event"])
+def test_reports_and_calendar_refresh_themselves(driver, xmlid):
+    screen = open_action(driver, xmlid)
+    driver.send("R", "=10 sec", "ENTER")
+    screen.fetched -= 60
+    before = screen.fetched
+    driver.send("IDLE", "IDLE")
+    assert screen.every == 10 and screen.fetched > before
+
+
+def test_calendar_list_keeps_cursor_when_refreshed(driver):
+    screen = open_action(driver, "calendar.action_calendar_event")
+    driver.send("L", "W", "HOME", "DOWN", "DOWN", "DOWN")
+    index = screen.index
+    assert index and driver.send("F5") and screen.index == index
+
+
+def test_login_again_with_second_factor(driver, session, monkeypatch):
+    from odooterm.rpc import SessionExpired, TotpRequired
+    codes = []
+
+    def login(user, password):
+        raise TotpRequired("code")
+    monkeypatch.setattr(session, "login", login)
+    monkeypatch.setattr(session, "submit_totp", codes.append)
+
+    def expired():
+        raise SessionExpired("expired")
+    monkeypatch.setattr(driver.app.screen, "handle", lambda key: expired())
+    assert "Weer aangemeld" in driver.send("x", "=secret", "ENTER", "=123456", "ENTER")
+    assert codes == ["123456"]
+
+
+def test_unsent_message_is_kept(driver, partners):
+    from odooterm.ui.chatter import ChatterScreen
+    driver.app.push(ChatterScreen(driver.app, "res.partner", partners[0], "Test"))
+    driver.send("F7", "=half a letter", "F2", "ESC")  # goes back at the question whether to send it
+    assert "half a letter" in driver.send("F6", "F2")  # the same text, now as a note
+    assert driver.app.screen.unsent == ""

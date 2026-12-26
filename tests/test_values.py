@@ -61,3 +61,8 @@ def test_html():
     text = html_to_text("<p>Een &amp; twee</p><ul><li>punt</li></ul><script>kwaad()</script>")
     assert "Een & twee" in text and "punt" in text and "kwaad" not in text
     assert "<b>" not in text_to_html("<b>x</b>")
+
+
+def test_wrap_wide_character_in_one_position():
+    from odooterm.values import wrap
+    assert "".join(wrap("\u4e2d\u6587", 1)) == "\u4e2d\u6587"

@@ -18,7 +18,7 @@ def session():
     try:
         urllib.request.urlopen(f"{URL}/web/login", timeout=5).close()
     except (urllib.error.URLError, OSError):
-        pytest.skip(f"geen testserver op {URL}")
+        pytest.skip(f"no test server at {URL}")
     found = Session(URL, DB)
     found.login("admin", "admin")
     yield found

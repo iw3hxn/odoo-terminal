@@ -8,7 +8,7 @@ from typing import Any
 from ..i18n import Text, tr
 from ..rpc import OdooError
 from ..values import clean, display, html_to_text, pad, text_to_html, width, wrap
-from .dialogs import TextEditor, existing_file
+from .dialogs import Prompt, TextEditor, existing_file
 from .list import lookup
 from .screen import Screen
 
@@ -184,22 +184,26 @@ class ChatterScreen(Screen):
         elif key == "F9":
             self.show_actions()
 
+    unsent = ""  #: text that was typed but not sent, because the user went back or sending failed
+
     def write(self, note: bool) -> None:
         title = tr("Notitie voor collega's") if note else tr("Bericht aan alle volgers")
-        text = self.app.dialog(TextEditor(title))
+        text = self.app.dialog(TextEditor(title, self.unsent))
         if not text or not text.strip():
             return
+        self.unsent = text
         data: dict = {"body": text_to_html(text), "message_type": "comment",
                       "subtype_xmlid": "mail.mt_note" if note else "mail.mt_comment"}
         if not note:
             names = [clean(f["partner_id"][1]) for f in self.session.call(
                 "mail.followers", "search_read", [["res_model", "=", self.model], ["res_id", "=", self.record_id]],
                 ["partner_id"]) if f["partner_id"]]
-            question = (tr("Dit bericht gaat naar:") + "\n" + "\n".join(names[:15])) if names else tr("Er zijn geen volgers; het bericht wordt alleen "
-                                                                                                  "bewaard.")
+            question = tr("Dit bericht gaat naar:") + "\n" + "\n".join(names[:15]) if names else \
+                tr("Er zijn geen volgers; het bericht wordt alleen bewaard.")
             if not self.app.confirm(question + "\n\n" + tr("Versturen?"), tr("Versturen"), tr("Terug")):
                 return
         self.post(data)
+        self.unsent = ""
         self.app.say(tr("Notitie bewaard.") if note else tr("Bericht verstuurd."), "good")
         self.reload()
 
@@ -246,9 +250,9 @@ class ChatterScreen(Screen):
         followers = self.session.call("mail.followers", "search_read",
                                       [["res_model", "=", self.model], ["res_id", "=", self.record_id]], ["partner_id"])
         mine = any(f["partner_id"] and f["partner_id"][0] == me for f in followers)
-        choice = self.app.choose(tr("Berichten"), [("followers", tr("Volgers tonen ({number})", number=len(followers))), ("add", tr("Volger toevoegen")),
-                                               ("follow", tr("Niet meer volgen") if mine else tr("Zelf volgen")),
-                                               ("files", tr("Bijlagen"))])
+        choice = self.app.choose(tr("Berichten"), [
+            ("followers", tr("Volgers tonen ({number})", number=len(followers))), ("add", tr("Volger toevoegen")),
+            ("follow", tr("Niet meer volgen") if mine else tr("Zelf volgen")), ("files", tr("Bijlagen"))])
         if choice == "followers":
             self.app.message("\n".join(clean(f["partner_id"][1]) for f in followers if f["partner_id"]) or tr("Niemand"), tr("Volgers"))
         elif choice == "add":
@@ -410,7 +414,8 @@ class ChannelsScreen(PickScreen):
 class ChatScreen(ChatterScreen):
     """One channel or conversation; new messages are at the top."""
 
-    help = Text("Enter of F6 schrijft een bericht. F5 haalt nieuwe berichten op.")
+    wait = 5000
+    help = Text("Enter of F6 schrijft een bericht. Nieuwe berichten verschijnen vanzelf.")
 
     def __init__(self, app, channel_id: int, title: str) -> None:
         super().__init__(app, "discuss.channel", channel_id, title)
@@ -442,17 +447,25 @@ class ChatScreen(ChatterScreen):
 
     resume = reload
 
+    def idle(self) -> None:
+        """Show new messages as they come in, unless the user is reading back."""
+        if self.top == 0:
+            messages = self._fetch()
+            if messages and (not self.messages or messages[0]["id"] != self.messages[0]["id"]):
+                self.messages = messages
+
     def handle(self, key):
         if key in ("ENTER", "F6") or (len(key) == 1 and key != " "):
-            text = self.app.ask(tr("Bericht"), self.name, key if len(key) == 1 else "") if len(key) > 1 else self._typed(key)
+            text = self._typed(key) if len(key) == 1 else self.app.ask(tr("Bericht"), self.name, self.unsent)
             if text and text.strip():
+                self.unsent = text
                 self.post({"body": text_to_html(text), "message_type": "comment", "subtype_xmlid": "mail.mt_comment"})
+                self.unsent = ""
                 self.reload()
         elif key not in ("F7", "F8", "F9"):
             super().handle(key)
 
     def _typed(self, first: str) -> str | None:
-        from .dialogs import Prompt
         prompt = Prompt(tr("Bericht"), self.name)
         prompt.edit.handle(first)
         return self.app.dialog(prompt)
@@ -510,6 +523,3 @@ class InboxScreen(ChatterScreen):
                 self.reload()
         elif key not in ("F7", "F8", "F9"):
             super().handle(key)
-
-
-__all__ = ["AttachmentsScreen", "ChannelsScreen", "ChatterScreen", "width"]

@@ -92,8 +92,8 @@ def main() -> int:
         seen.add(menu["actionID"])
         app.stack = app.stack[:1]
         if not attempt(label, lambda m=menu: driver.do(lambda: app.actions.run(m["actionID"]))) or len(app.stack) < 2:
-            kinds["geen scherm"] += 1
-            notes.append(f"{label}: opent geen scherm")
+            kinds["no screen"] += 1
+            notes.append(f"{label}: opens no screen")
             continue
         kinds[type(app.screen).__name__] += 1
         examine(label)
@@ -101,7 +101,7 @@ def main() -> int:
             lister = app.screen
             row = next((r for r in lister.rows if r.kind == "record"), None)
             if row is None and lister.rows:
-                attempt(f"{label} groep", lambda: driver.send("HOME", "ENTER"))
+                attempt(f"{label} group", lambda: driver.send("HOME", "ENTER"))
                 row = next((r for r in lister.rows if r.kind == "record"), None)
             if row is not None:
                 depth = len(app.stack)
@@ -112,20 +112,20 @@ def main() -> int:
                 del app.stack[depth:]
             if lister.can_create:
                 depth = len(app.stack)
-                attempt(f"{label} > nieuw", lambda: driver.do(lister.new))
+                attempt(f"{label} > new", lambda: driver.do(lister.new))
                 if len(app.stack) > depth:
-                    kinds["nieuw"] += 1
-                    examine(f"{label} > nieuw")
+                    kinds["new"] += 1
+                    examine(f"{label} > new")
                 del app.stack[depth:]
-    print(f"{len(seen)} acties geopend: {dict(kinds)}")
-    print(f"\n{len(problems)} PROBLEMEN")
+    print(f"{len(seen)} actions opened: {dict(kinds)}")
+    print(f"\n{len(problems)} PROBLEMS")
     for text in dict.fromkeys(problems):
         print(" -", text)
-    print(f"\n{len(notes)} MELDINGEN")
+    print(f"\n{len(notes)} NOTES")
     for text in dict.fromkeys(notes):
         if " F9: " not in text:
             print(" -", text)
-    print("\nTRAAG:", *slow, sep="\n - ")
+    print("\nSLOW:", *slow, sep="\n - ")
     session.logout()
     return bool(problems)
 

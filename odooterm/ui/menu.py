@@ -9,8 +9,9 @@ from ..values import clean, clip, pad, width
 from .dialogs import Dialog, matches
 from .screen import Screen, draw_logo
 from .terminal import LineEdit
+from .work import summary
 
-SYSTEM = "systeem"
+SYSTEM = "system"  #: id of the menu of this program itself
 
 
 class PullDown:
@@ -206,21 +207,37 @@ class MenuScreen(Screen):
 
     def keys(self):
         return [("←→", tr("Menu")), ("↓", tr("Uitklappen")), ("Enter", tr("Kiezen")), ("Esc", tr("Terug")), ("^G", tr("Menu zoeken")),
+                *([("F10", tr("Openstaand werk"))] if summary(self.app.work) else []),
+                *([("^Y", tr("Laatst geopend"))] if self.app.recent else []),
                 ("F9", tr("Systeem")), ("^Q", tr("Afmelden"))]
+
+    def prepare(self, height):
+        if self.app.work_at is None:
+            self.app.check_work()
+
+    def resume(self):
+        self.app.work_at = None
 
     def draw(self, term, top, height):
         columns = term.size[1]
         bottom = top + height - 1
         if height > 14:
             draw_logo(term, top + 5, height - 8, "dim")
+        text = summary(self.app.work)
+        if text and height > 8:
+            late = any(group.get("overdue_count") for group in self.app.work.get("activities") or [])
+            term.put(bottom - 1, 1, clip(text, columns - 2), "warn" if late else "bright")
         self.pull.draw(term, top, bottom)
         self.pull.draw_prompt(term, bottom, columns)
 
     def handle(self, key):
         if key == "F5":
             self.app.reload_menus()
+            self.app.work_at = None
         elif key == "F9":
             self.app.system_menu()
+        elif key == "F10":
+            self.app.show_work()
         elif key == "F3":
             self.pull.fold()
         elif key in ("ESC", "F12"):

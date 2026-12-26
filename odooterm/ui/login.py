@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..i18n import Text, tr
-from ..rpc import AuthFailed, DatabaseRequired, OdooError, Session, TotpRequired
+from ..rpc import AuthFailed, DatabaseRequired, Session, TotpRequired
 from ..values import leader, pad
 from .screen import Screen, draw_logo
 from .terminal import LineEdit
@@ -133,7 +133,5 @@ class LoginScreen(Screen):
             self.current = 3
             self.app.say(str(exc), "error")
             return
-        except OdooError:
-            raise
         self.app.config.remember(session.url, session.db, values["user"])
         self.app.start_session(session)

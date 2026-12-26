@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import time
 from typing import TYPE_CHECKING, Callable
 
 from .. import __version__
@@ -47,6 +49,8 @@ def draw_logo(term: "Terminal", top: int, height: int, style: str = "bright") ->
 
 class Screen:
     title = ""
+    help = ""  #: explanation for F1
+    wait = 3000  #: milliseconds without a key after which ``idle`` is called
     dialog = False  #: opened as a dialog (wizard); closes after a completed command
 
     def __init__(self, app: "App") -> None:
@@ -76,10 +80,52 @@ class Screen:
     def handle(self, key: str) -> None:
         raise NotImplementedError
 
+    def idle(self) -> None:
+        """The user has not pressed a key for a while."""
+
     def resume(self) -> None:
         """This screen becomes visible again; fetch current data."""
 
     def can_close(self) -> bool:
         return True
 
-    help = ""
+
+class LiveScreen(Screen):
+    """A screen that can fetch its data again every so often, for example on a display in the warehouse."""
+
+    every = 0  #: seconds between two times; 0 is off
+    fetched = 0.0
+    fetched_at = ""
+
+    def reload(self) -> None:
+        raise NotImplementedError
+
+    def fetch(self) -> None:
+        """Fetch the data again; the cursor stays where it is."""
+        self.reload()
+
+    def refresh(self) -> None:
+        self.fetch()
+        self.fetched = time.monotonic()
+        self.fetched_at = dt.datetime.now(self.app.locale.tz).strftime("%H:%M:%S")
+
+    def choose_refresh(self) -> None:
+        choice = self.app.choose(tr("Automatisch verversen"), [
+            (("every", 0), tr("Uit")), (("every", 10), tr("Elke 10 seconden")), (("every", 30), tr("Elke 30 seconden")),
+            (("every", 60), tr("Elke minuut")), (("every", 300), tr("Elke 5 minuten"))], ("every", self.every))
+        if choice:
+            if choice[1]:
+                self.refresh()
+            self.every = choice[1]
+
+    def idle(self) -> None:
+        if not self.every or time.monotonic() - self.fetched < self.every:
+            return
+        before = dict(vars(self))
+        self.session.timeout = 30
+        try:
+            self.refresh()
+        except Exception:  # keep showing the old data, with the time they are from
+            vars(self).clear()
+            vars(self).update(before)
+            raise

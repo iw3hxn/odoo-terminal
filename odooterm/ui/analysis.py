@@ -8,18 +8,19 @@ from typing import Any
 
 from .. import arch, expr
 from ..i18n import Text, tr
-from ..values import clean, clip, pad, width
+from ..values import clean, pad, width
 from . import charts
-from .screen import Screen
+from .screen import LiveScreen
 from .search import SearchState
 
 COUNT = "__count"
 TOTAL = "__total"  #: key of the total column
 
 
-class AnalysisScreen(Screen):
+class AnalysisScreen(LiveScreen):
     help = (Text("F8 kiest de rijen, C de kolommen, M het getal dat wordt opgeteld. Enter op een rij "
-                 "toont de records erachter. G wisselt tussen tabel en grafiek, T kiest de soort grafiek, ^E exporteert naar CSV."))
+                 "toont de records erachter. G wisselt tussen tabel en grafiek, T kiest de soort grafiek, "
+                 "^E exporteert naar CSV. R ververst vanzelf."))
 
     def __init__(self, app, action: dict, *, search: SearchState | None = None) -> None:
         super().__init__(app)
@@ -337,7 +338,7 @@ class AnalysisScreen(Screen):
         elif key in ("LEFT", "RIGHT"):
             self.left = max(0, self.left + (1 if key == "RIGHT" else -1))
         elif key == "F5":
-            self.reload()
+            self.refresh()
         elif key in ("F7", "/"):
             self._search()
         elif key == "F8":
@@ -355,6 +356,8 @@ class AnalysisScreen(Screen):
                 self.cols_by = self.search.group_by[:1]
                 self.reload()
             self.search.group_by = before
+        elif key.lower() == "r":
+            self.choose_refresh()
         elif key.lower() == "m":
             options = [(COUNT, tr("Aantal")), *sorted(((n, clean(m["string"])) for n, m in self.metas.items() if self._measurable(n)),
                                                   key=lambda pair: pair[1].lower())]
@@ -400,6 +403,3 @@ class AnalysisScreen(Screen):
             writer.writerow([label, *("" if entry["values"].get(h) is None else locale.number(entry["values"][h], 2, group=False)
                                       for h in self.headers)])
         self.app.actions.save_file(buffer.getvalue().encode("utf-8-sig"), f"{clean(self.title).lower().replace(' ', '_')}.csv")
-
-
-__all__ = ["AnalysisScreen", "clip"]

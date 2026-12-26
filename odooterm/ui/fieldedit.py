@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime as dt
+import re
+import urllib.parse
 from typing import Any
 
-from ..arch import FieldInfo, TAG_WIDGETS
+from ..arch import FieldInfo
 from ..i18n import tr
 from ..record import Lines, Record
 from ..rpc import OdooError
-from ..values import (NUMERIC, X2MANY, InputError, clean, display, edit_text, html_to_text, label_of, parse,
-                      text_to_html)
+from ..values import X2MANY, InputError, clean, display, edit_text, html_to_text, label_of, parse, text_to_html
 from .dialogs import Calendar, Choice, TextEditor, existing_file
 from .list import lookup, select_records
 
@@ -20,10 +22,6 @@ LINE_TYPES = {"char", "integer", "float", "monetary", "date", "datetime", "many2
 
 def is_tags(info: FieldInfo) -> bool:
     return info.type in X2MANY and info.sub is None
-
-
-def multiline(info: FieldInfo, value: Any) -> bool:
-    return info.type in ("text", "html")
 
 
 class TagDialog(Choice):
@@ -43,9 +41,7 @@ class TagDialog(Choice):
 
 
 class FieldEditor:
-    """Mixin for forms: changes one field of one record."""
-
-    # app, session and editing come from FormScreen
+    """Mixin that changes one field of one record; ``app`` and ``session`` come from the class that uses it."""
 
     def label_of_field(self, record: Record, info: FieldInfo) -> str:
         return record.label(info.name)
@@ -219,7 +215,6 @@ class FieldEditor:
         if not day:
             return
         if info.type == "datetime":
-            import datetime as dt
             if not value:
                 clock = dt.datetime.now(locale.tz).strftime("%H:%M:00")
             record.set(info.name, locale.to_server(dt.datetime.strptime(f"{day} {clock}", "%Y-%m-%d %H:%M:%S")))
@@ -262,7 +257,6 @@ class FieldEditor:
         choice = self.app.choose(self.label_of_field(record, info), options) if options else None
         if choice == "get":
             if record.id and info.name not in record.changed:
-                import urllib.parse
                 query = urllib.parse.urlencode({"model": record.model, "id": record.id, "field": info.name,
                                                 "download": "true", **({"filename_field": name_field} if name_field else {})})
                 content, found = self.session.download(f"/web/content?{query}")
@@ -376,9 +370,5 @@ def _property_text(item: dict, locale) -> str:
 
 def _rich(value: Any) -> bool:
     """Does the html contain more than paragraphs and line breaks?"""
-    import re
     tags = {t.lower() for t in re.findall(r"<([a-zA-Z][a-zA-Z0-9]*)", str(value or ""))}
     return bool(tags - {"p", "br", "div", "span"})
-
-
-__all__ = ["FieldEditor", "LINE_TYPES", "NUMERIC", "TAG_WIDGETS", "is_tags", "multiline"]

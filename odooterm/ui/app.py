@@ -5,6 +5,7 @@ from __future__ import annotations
 import curses
 import datetime as dt
 import os
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable
@@ -12,12 +13,17 @@ from typing import Any, Callable
 from .. import i18n
 from ..config import Config
 from ..i18n import tr
-from ..rpc import AuthFailed, OdooError, ServerError, Session, SessionExpired
+from ..rpc import AuthFailed, OdooError, ServerError, Session, SessionExpired, TotpRequired
 from ..values import InputError, Locale, clean, clip, pad, width
+from . import work
 from .actions import Actions
+from .chatter import ChatterScreen
 from .dialogs import Choice, Dialog, Message, Prompt
 from .screen import Screen
 from .terminal import THEMES, Terminal
+
+#: how old (in seconds) the counters for activities and messages may become
+WORK_AGE = 30
 
 HELP = """TOETSEN OP ELK SCHERM
 F1         Deze hulp
@@ -25,6 +31,8 @@ F3         Menu uitklappen boven dit scherm; nog eens F3: hoofdmenu
 F12, Esc   Eén stap terug
 F5         Gegevens verversen
 ^G         Snel naar een menu: typ een deel van de naam
+^D         Openstaand werk: activiteiten, berichten en gesprekken
+^Y         Laatst geopende records
 ^N         Nieuw record (in lijsten en formulieren)
 ^L         Scherm opnieuw tekenen
 ^Q         Afmelden; op het aanmeldscherm: stoppen
@@ -51,6 +59,9 @@ class App:
         self._drawing = False
         self.errors = 0
         self.start_action: str | None = None
+        self.work: dict = {}  #: activities and unread messages
+        self.work_at: float | None = None  #: when that was fetched; None: fetch it again
+        self.recent: list[tuple[str, int, str, dict]] = []  #: the records opened last: model, id, title and action
 
     def run(self) -> None:
         curses.wrapper(self._main)
@@ -73,7 +84,8 @@ class App:
         self.session = session
         session.on_call = self.busy
         self.load_locale()
-        self.usable_actions = {}
+        self.usable_actions, self.recent, self.debug = {}, [], False
+        self.work, self.work_at = {}, None
         self.reload_menus()
         self.stack = [MenuScreen(self)]
         if self.start_action:
@@ -124,7 +136,8 @@ class App:
         """Close the top screen. ``False`` if the user wants to stay."""
         if not self.stack or not (force or self.screen.can_close()):
             return False
-        self.stack.pop()
+        if isinstance(self.stack.pop(), ChatterScreen):
+            self.work_at = None  # messages read or activities done
         if resume and self.stack:
             self.screen.resume()
         return True
@@ -132,7 +145,8 @@ class App:
     def replace(self, screen: Screen) -> None:
         self.stack[-1] = screen
 
-    def home(self, silent: bool = False) -> bool:
+    def home(self) -> bool:
+        """Close everything above the main menu. ``False`` if the user wants to stay."""
         while len(self.stack) > 1:
             if not self.pop(resume=False):
                 return False
@@ -155,10 +169,49 @@ class App:
         """Process keys until the program stops or ``until`` is closed."""
         while self.running and self.stack and (until is None or until in self.stack):
             self.draw()
-            key = self.term.key(30000)
+            key = self.term.key(self.screen.wait)
             if key:
                 self.status = ""
+                vars(self.screen).pop("wait", None)
                 self.guard(lambda: self.dispatch(key))
+            elif self.session and self.session.uid:
+                screen = self.screen
+                if self.quietly(screen.idle):
+                    vars(screen).pop("wait", None)
+                else:
+                    screen.wait = 30000  # the server does not answer; do not keep the user waiting
+                self.check_work(WORK_AGE)
+
+    def quietly(self, ask: Callable[[], Any]) -> bool:
+        """Ask the server something the user did not ask for: no messages and no long wait."""
+        session = self.session
+        before, session.on_call, session.timeout = (session.on_call, session.timeout), None, 5
+        try:
+            ask()
+            return True
+        except (OdooError, LookupError, TypeError, ValueError, AttributeError):  # also an answer in an unknown shape
+            return False
+        finally:
+            session.on_call, session.timeout = before
+
+    def check_work(self, age: float = 0) -> None:
+        """Count activities and messages again if the last time is ``age`` seconds ago."""
+        now = time.monotonic()
+        if self.work_at is not None and now - self.work_at < age:
+            return
+        found: list[dict] = []
+        self.quietly(lambda: found.append(work.fetch(self.session)))
+        self.work_at = now
+        if found:
+            text = work.news(self.work, found[0]) if self.work else ""
+            self.work = found[0]
+            if text:
+                self.say(text, "good")
+                self.term.bell()
+
+    def show_work(self) -> None:
+        self.check_work()
+        work.choose(self)
 
     def open(self, screen: Screen) -> Any:
         """Show a screen and wait for its result."""
@@ -181,6 +234,10 @@ class App:
             self.message((clean(screen.title).upper() + "\n" + screen.help + "\n\n" if screen.help else "") + tr(HELP), tr("Hulp"))
         elif key == "^G" and self.menus:
             self.goto()
+        elif key == "^D" and self.session and self.session.uid:
+            self.show_work()
+        elif key == "^Y" and self.session and self.session.uid:
+            self.open_recent()
         elif key == "F3" and len(self.stack) > 1:
             self.pull_down()
         elif key in ("F12", "ESC") and len(self.stack) > 1 and not getattr(screen, "editing", None):
@@ -188,10 +245,10 @@ class App:
         else:
             screen.handle(key)
 
-    def guard(self, work: Callable[[], Any]) -> Any:
-        """Do work and show errors from Odoo as a message instead of stopping."""
+    def guard(self, task: Callable[[], Any]) -> Any:
+        """Carry out a task and show errors from Odoo as a message instead of stopping."""
         try:
-            return work()
+            return task()
         except SessionExpired:
             self.guard(self._login_again)
         except ServerError as exc:
@@ -247,7 +304,13 @@ class App:
             return
         companies = self.session.company_ids
         try:
-            self.session.login(user, password)
+            try:
+                self.session.login(user, password)
+            except TotpRequired:
+                code = self.ask(tr("Tweestapsverificatie"), tr("Code uit uw verificatie-app:"))
+                if not code:
+                    return
+                self.session.submit_totp(code)
         except AuthFailed:
             self.say(tr("Aanmelden mislukt; probeer het opnieuw."), "error")
             return
@@ -287,9 +350,16 @@ class App:
             left = clip(session.company_name or session.db, columns // 3 - len(more)) + more
         right = f"{session.info.get('username', '')}@{session.db}" if session and session.uid else ""
         right = clip(right, columns // 3)
+        if getattr(screen, "every", 0):
+            right = tr("Ververst {time}", time=screen.fetched_at) + "  " + right
         term.fill(0, 0, columns, "bar")
         term.put(0, 1, left, "bar")
         term.put(0, columns - width(stamp) - 1, stamp, "bar")
+        number = work.unread(self.work) if session and session.uid else 0
+        if number:
+            text = f" {tr('{number} nieuw', number=number)} "
+            term.put(0, columns - width(stamp) - 2 - width(text), text, "cursor")
+            stamp += text + " "
         term.put(1, columns - width(right) - 1, right, "dim")
         title = clip(clean(screen.title), columns - 2 * max(width(left), width(stamp)) - 6)
         term.put(0, (columns - width(title)) // 2, title, "barkey")
@@ -378,16 +448,16 @@ class App:
         """All menus with an action, with their full path."""
         found = []
 
-        def visit(ids: list, path: list[str], prefix: str) -> None:
-            for number, menu_id in enumerate(ids, 1):
+        def visit(ids: list, path: list[str]) -> None:
+            for menu_id in ids:
                 menu = self.menus.get(str(menu_id))
                 if not menu:
                     continue
                 here = path + [menu["name"]]
                 if menu.get("actionID") and not (menu["children"] and len(here) == 1):
                     found.append((menu, " > ".join(here)))
-                visit(menu["children"], here, f"{prefix}{number}.")
-        visit((self.menus.get("root") or {}).get("children") or [], [], "")
+                visit(menu["children"], here)
+        visit((self.menus.get("root") or {}).get("children") or [], [])
         return found
 
     def goto(self, text: str = "") -> None:
@@ -397,6 +467,28 @@ class App:
         menu_id = self.dialog(dialog)
         if menu_id is not None:
             self.open_menu(self.menus[str(menu_id)])
+
+    def visited(self, model: str, record_id: int, title: str, action: dict) -> None:
+        """Remember a record for the list of records opened last."""
+        if not self.recent or self.recent[0][:3] != (model, record_id, title):
+            self.recent = [(model, record_id, title, action),
+                           *(row for row in self.recent if row[:2] != (model, record_id))][:20]
+
+    def open_recent(self) -> None:
+        from .form import FormScreen
+        here = (getattr(self.screen, "model", None), getattr(getattr(self.screen, "record", None), "id", None))
+        rows = [row for row in self.recent if row[:2] != here]
+        if not rows:
+            self.say(tr("U hebt nog geen andere records geopend."))
+            return
+        choice = self.choose(tr("Laatst geopend"), [(row[:2], row[2]) for row in rows])
+        if choice:
+            action = next(row[3] for row in rows if row[:2] == choice)
+            try:
+                self.push(FormScreen(self, *choice, action=action))
+            except ServerError:  # deleted, or not accessible any more
+                self.recent = [row for row in self.recent if row[:2] != choice]
+                raise
 
     def pull_down(self) -> None:
         """Unfold the menu over the current screen, which stays until something is chosen."""

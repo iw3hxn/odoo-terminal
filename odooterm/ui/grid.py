@@ -8,7 +8,7 @@ from .. import arch, expr
 from ..arch import Column, FieldInfo, FieldItem
 from ..i18n import tr
 from ..record import Lines, Record
-from ..values import NUMERIC, clean, clip, display, pad, width
+from ..values import NUMERIC, clean, clip, display, pad
 from .fieldedit import LINE_TYPES
 from .list import decoration, fit_columns, select_records
 
@@ -43,9 +43,9 @@ class GridMixin:
             meta = {"type": "char", "string": tr("Naam")}
             return [Column("display_name", tr("Naam"), meta, arch.parse('<field name="display_name" readonly="1"/>'))]
         scope = {**names, "parent": names}
-        return [c for c in arch.list_columns(sub.list_node, sub.meta, sub.fields, sub.model)
+        return [c for c in arch.list_columns(sub.list_node, sub.meta, sub.model)
                 if not c.optional and not expr.test(c.hidden, scope)] or \
-            arch.list_columns(sub.list_node, sub.meta, sub.fields, sub.model)[:3]
+            arch.list_columns(sub.list_node, sub.meta, sub.model)[:3]
 
     def _editable_list(self, item: FieldItem) -> bool:
         root = item.info.sub.list_node
@@ -357,7 +357,7 @@ class GridMixin:
             self.record.dirty = True
         else:
             from .form import LineScreen
-            screen = LineScreen(self.app, self, line, before, new=True)
+            screen = LineScreen(self.app, self, line, before)
             self.app.open(screen)
             if screen.accepted and line in lines.records:
                 if not line.dirty:
@@ -431,6 +431,3 @@ class GridMixin:
         records = self.record.data[name].records
         if row < len(records):
             self._execute(node, records[row].model, [records[row].id], records[row].names())
-
-
-__all__ = ["GridMixin", "NUMERIC", "width"]

@@ -22,10 +22,11 @@ access rights and calculations therefore come from your own Odoo, including thos
 be installed on the server.
 
 - **All menus of your Odoo**: sales, purchase, inventory, invoicing, CRM, project, contacts, settings and so on
-- **Lists** with searching, filters, favourites, grouping, totals, sorting and choice of columns
+- **Lists** with searching, filters, favourites, grouping, totals, sorting, choice of columns and
+  changing several lines at once
 - **Forms** with tabs, order lines, wizards, status and all buttons; Odoo recalculates after every field
 - **A calendar** drawn as a month or week, **pivot tables** and **charts** (bars, columns, lines, pie), all in text
-- **Messages, notes, activities, attachments and chat**
+- **Messages, notes, activities, attachments and chat**, with a counter on every screen for what is new
 - **Reports**: a print preview as text, from where the PDF can be saved or printed
 - **Export and import** of CSV files
 - **Several companies** and **two-factor authentication**
@@ -108,6 +109,8 @@ ssh -t -R 6310:localhost:631 server CUPS_SERVER=localhost:6310 odoo-term
 | `F11` | Other view: list, pivot, graph, calendar |
 | `F12` or `Esc` | One step back |
 | `Ctrl+G` | Straight to a menu: type a few words |
+| `Ctrl+D` | Open work: your activities, messages and conversations |
+| `Ctrl+Y` | The records you opened last |
 | `Ctrl+O` | Open the linked record or the line details |
 | `Ctrl+E` | Export the list to CSV |
 | `Ctrl+Q` | Log out, back to the login screen; there: quit |
@@ -138,10 +141,31 @@ space marks one or more lines and Enter applies them.
 - Favourites are shared with the browser. Save the current search for yourself, as the first one to show, or for all
   users; `Del` removes one. In a report a favourite also sets the rows, columns, figure and chart
 
-### Calendar and charts
+**Sorting:** `S` (or `<` and `>`) moves the cursor to the headings. `←` `→` choose a column, Enter sorts and Enter again
+reverses the order; `▲` or `▼` shows it. The previous order comes second, so sort by date and then by customer to see the
+dates in order per customer.
 
-**Printing:** `F9` lists the reports of a record. The preview shows the text; `P` sends the real document to a printer,
-`S` saves it. With several printers you choose one, starting at the one used last.
+**Several lines at once:** mark lines with the space bar (`A` marks the whole page), press `F2`, choose a field and type
+the new value. You confirm before anything changes. This works in the lists where Odoo allows it in the browser too, such
+as contacts, products, leads, tasks and purchase orders. Tags are added; the ones already there stay.
+
+**A list that keeps itself up to date:** press `R` and choose how often, from every 10 seconds to every 5 minutes, for
+example for a display in the warehouse. The second line shows when the data were fetched; if the server does not answer,
+the old data stay with their time. Calendars, tables and charts can do this too.
+
+### Messages and activities
+
+The main menu shows your activities (late, today, planned) and new messages. `2 new` at the top right means unread
+messages, on every screen, and a line at the bottom tells who wrote. `Ctrl+D` lists it all and opens what you choose. The
+program looks for news every half a minute while you are not typing; an open conversation does so every five seconds.
+
+### Printing
+
+`F9` lists the reports of a record. The preview shows the text, with less empty space between the columns if the page is
+wider than the screen. `P` sends the real document to a printer and `S` saves it. With several printers you choose one,
+starting at the one used last.
+
+### Calendar and charts
 
 The calendar draws a month or a week (`W` switches) with a line per hour. Arrows move to a day or time, `Tab` jumps to
 the next event, Enter opens it and `F6` makes a new one at the cursor. `V` goes to today, `D` picks a date and `L`
@@ -241,6 +265,7 @@ Set `ODOO_TEST_URL` and `ODOO_TEST_DB` to run the tests on another server, such 
 |---|---|
 | `odooterm/rpc.py` | Connection, login and differences between Odoo versions |
 | `odooterm/arch.py` | From Odoo view definitions to fields, columns and buttons |
+| `odooterm/preview.py` | Fitting a printed page to the screen |
 | `odooterm/record.py` | Editing records and lines, the way the web client does |
 | `odooterm/expr.py` | Safe evaluation of the expressions in views and domains |
 | `odooterm/ui/` | The screens |

@@ -17,7 +17,9 @@ TAG_WIDGETS = {"many2many_tags", "many2many_checkboxes", "many2many_tags_avatar"
                "many2many_tags_avatar_user", "many2many_tags_email", "autosave_many2many_tax_tags",
                "field_selector", "mail_activity", "kanban_activity", "analytic_distribution"}
 SKIP_WIDGETS = {"image", "contact_image", "handle", "mail_thread", "kanban_color_picker", "color",
-                "color_picker", "web_ribbon", "dashboard_graph", "picking_type_dashboard_graph", "gauge", "journal_dashboard_graph", "signature", "background_image", "image_url", "account_onboarding"}
+                "color_picker", "web_ribbon", "dashboard_graph", "picking_type_dashboard_graph", "gauge",
+                "journal_dashboard_graph", "signature", "background_image", "image_url", "account_onboarding"}
+STATUS_WIDGETS = ("statusbar", "statusbar_duration", "rotting_statusbar_duration", "project_task_state_selection")
 #: fields for which Odoo has its own JavaScript step; the plain field always works
 REPLACE_COLUMN = {("sale.order.line", "product_template_id"): "product_id",
                   ("purchase.order.line", "product_template_id"): "product_id"}
@@ -237,7 +239,7 @@ def _sub_view(node: Node, meta: dict, models: dict, load_views, depth: int) -> S
         form_node = parse(loaded["views"]["form"]["arch"])
         models = loaded["models"]
     fields: dict[str, FieldInfo] = {}
-    for root in (list_node, form_node if form_node is not None else None, kanban if list_node is None else None):
+    for root in (list_node, form_node, kanban if list_node is None else None):
         if root is not None:
             for info in collect_fields(root, relation, models, load_views, depth + 1).values():
                 _merge(fields, info)
@@ -386,6 +388,7 @@ class _FormBuilder:
         self.fields = fields
         self.form = Form(root, [], [], [], [], has_chatter=any(n.tag == "chatter" for n in root.iter()))
         self.labels: dict[str, list[tuple[str, list[str]]]] = {}
+        self.apps: NotebookItem | None = None  #: the settings, with a tab for every app
         self._find_labels(root, [])
         self.form.items = self.block(root, [])
 
@@ -470,11 +473,9 @@ class _FormBuilder:
         if tag == "header":
             self.form.header += self.buttons(node, hidden[:-1] if _own_hidden(node) else hidden)
             for child in node.iter():
-                if child.tag == "field" and child.get("widget") in ("statusbar", "statusbar_duration", "rotting_statusbar_duration", "project_task_state_selection") \
+                if child.tag == "field" and child.get("widget") in STATUS_WIDGETS \
                         and child.get("name") in self.fields and not self.form.status:
                     self.form.status = self.fields[child.get("name")]
-                elif child.tag == "field" and child.get("name") in self.fields and not always(child.get("invisible")):
-                    pass
             return []
         if tag == "footer":
             self.form.footer += self.buttons(node, hidden)
@@ -501,14 +502,10 @@ class _FormBuilder:
         if tag == "app":
             items = self.block(node, hidden)
             page = Page(hidden, node.get("string") or node.get("name") or "?", items, node.get("name") or "")
-            current = self.form.root
-            notebook = getattr(self, "_apps", None)
-            if notebook is None:
-                self._apps = notebook = NotebookItem([], [])
-                notebook.pages.append(page)
-                return [notebook]
-            del current
-            notebook.pages.append(page)
+            if self.apps is None:
+                self.apps = NotebookItem([], [page])
+                return [self.apps]
+            self.apps.pages.append(page)
             return []
         if tag == "block":
             title = [TitleItem(hidden, node.get("title"))] if node.get("title") else []
@@ -577,7 +574,7 @@ class Column:
         return self.numeric or self.meta.get("type") in ("date", "datetime")
 
 
-def list_columns(root: Node, metas: dict, fields: dict[str, FieldInfo] | None = None, model: str = "") -> list[Column]:
+def list_columns(root: Node, metas: dict, model: str = "") -> list[Column]:
     columns: list[Column] = []
     nodes = [n for n in root.children if n.tag == "field"]
     if root.tag == "kanban":

@@ -29,7 +29,7 @@ def test_lines_and_tags():
 
 def test_technical_columns_are_skipped():
     root = arch.parse('<list><field name="name"/><field name="data"/><field name="state" column_invisible="1"/></list>')
-    names = [c.name for c in arch.list_columns(root, MODELS["m"]["fields"], arch.collect_fields(root, "m", MODELS), "m")]
+    names = [c.name for c in arch.list_columns(root, MODELS["m"]["fields"], "m")]
     assert names == ["name"]
 
 

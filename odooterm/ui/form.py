@@ -305,6 +305,8 @@ class FormScreen(FieldEditor, GridMixin, Screen):
         self.height = height
         self.cells = self.layout(self.app.term.size[1])
         self._settle_focus()
+        if self.record.id and not self.dialog and not self.embedded and not self.settings and self.record.parent is None:
+            self.app.visited(self.model, self.record.id, self.title, self.action)
 
     def draw(self, term, top, height):
         columns = term.size[1]
@@ -399,13 +401,14 @@ class FormScreen(FieldEditor, GridMixin, Screen):
             domain = self.record.field_domain(info.name)
             key = repr(domain)
             if key not in cache:
-                self.app._drawing, before = True, self.app._drawing
+                self.app._drawing, before = True, self.app._drawing  # this happens while drawing: no "busy" sign
                 try:
                     cache[key] = [(row["id"], clean(row["display_name"])) for row in self.session.call(
                         info.meta["relation"], "search_read", domain, ["display_name"], limit=12)]
                 except OdooError:
                     cache[key] = []
-                self.app._drawing = before
+                finally:
+                    self.app._drawing = before
             options = list(cache[key])
             if isinstance(value, dict) and value["id"] not in [o[0] for o in options]:
                 options.append((value["id"], clean(value.get("display_name") or "")))
@@ -903,7 +906,8 @@ class FormScreen(FieldEditor, GridMixin, Screen):
         creator, created = who(data.get("create_uid")), locale.datetime(data.get("create_date"))
         writer, written = who(data.get("write_uid")), locale.datetime(data.get("write_date"))
         self.app.message(f"Model: {self.model}\nID: {self.record.id}\nXML-id: {data.get('xmlid') or '-'}\n" +
-                         tr("Aangemaakt door: {creator}, {created}", creator=creator, created=created) + "\n" + tr("Gewijzigd door: {writer}, {written}", writer=writer, written=written),
+                         tr("Aangemaakt door: {creator}, {created}", creator=creator, created=created) + "\n" +
+                         tr("Gewijzigd door: {writer}, {written}", writer=writer, written=written),
                          tr("Gegevens over dit record"))
 
     def open_chatter(self) -> None:
@@ -919,10 +923,10 @@ class FormScreen(FieldEditor, GridMixin, Screen):
 class LineScreen(FormScreen):
     """The details of one line; only saved together with the main record."""
 
-    def __init__(self, app, owner: FormScreen, line: Record, before: tuple, new: bool = False) -> None:
+    def __init__(self, app, owner: FormScreen, line: Record, before: tuple) -> None:
         Screen.__init__(self, app)
         self.model, self.dialog, self.embedded = line.model, False, True
-        self.owner, self.before, self.new_line = owner, before, new
+        self.owner, self.before = owner, before
         self.action, self.ids, self.toolbar = {}, [], {}
         self.locked = owner.locked or owner.is_readonly(line.parent, line.lines.info)
         self.context = line.context
@@ -1010,6 +1014,3 @@ def edit_record(app, model: str, record_id: int | None, context: dict, title: st
     """Open a record in a separate screen and return it after saving."""
     screen = FormScreen(app, model, record_id, action={"name": title, "context": context}, embedded=True)
     return app.open(screen)
-
-
-__all__ = ["Cell", "FormScreen", "LineScreen", "NUMERIC", "edit_record"]

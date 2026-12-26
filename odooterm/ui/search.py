@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import arch, expr
-from ..i18n import month as month_name, Text, tr
-from ..values import SERVER_DATE, SERVER_DATETIME, X2MANY, InputError, clean
+from ..i18n import month as month_name, tr
+from ..values import SERVER_DATE, X2MANY, InputError, clean
 from .dialogs import Choice
 from .filters import FAVORITES, SearchDialog
 
@@ -235,7 +235,7 @@ class SearchState:
             return Facet(f"{field.label}: {locale.date(day)}",
                          self.range_domain(field.name, day, day + dt.timedelta(days=1)), f"field:{field.name}")
         elif kind in ("many2one", *X2MANY):
-            operator = field.operator if field.operator in ("child_of", "=", "ilike") and field.operator != "=" else "ilike"
+            operator = "child_of" if field.operator == "child_of" else "ilike"
         if field.filter_domain:
             domain = expr.domain(field.filter_domain, {**self.names(), "self": value, "raw_value": raw or value})
         else:
@@ -563,6 +563,3 @@ def _clamp(number: int, limits: tuple[int, int]) -> int:
 
 def _shared(favorite: dict) -> bool:
     return not (favorite.get("user_ids") or favorite.get("user_id"))
-
-
-__all__ = ["Facet", "SearchState", "SERVER_DATETIME"]

@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     app.start_action = args.action
     try:
         app.run()
+    except OdooError as exc:  # the server failed before there was a screen to show it on
+        print(exc, file=sys.stderr)
+        return 1
     finally:
         if app.session:
             app.session.logout()

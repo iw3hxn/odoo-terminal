@@ -10,7 +10,7 @@ from .. import arch, expr
 from ..i18n import month as month_name, Text, tr, weekday
 from ..values import SERVER_DATE, clean, display, pad, width, wrap
 from .dialogs import Calendar, Choice
-from .screen import Screen
+from .screen import LiveScreen
 from .search import SearchState
 
 
@@ -64,10 +64,10 @@ def lanes(spans: list[tuple[int, int]]) -> list[int]:
     return result
 
 
-class AgendaScreen(Screen):
+class AgendaScreen(LiveScreen):
     help = Text("Pijlen kiezen een dag of tijd, Tab springt naar de volgende afspraak, PgUp/PgDn bladert een "
                 "periode, V gaat naar vandaag, D kiest een datum, W wisselt tussen week en maand, L tussen "
-                "kalender en lijst. P kiest van wie u de afspraken ziet.")
+                "kalender en lijst. P kiest van wie u de afspraken ziet. R ververst vanzelf.")
 
     def __init__(self, app, action: dict, *, search: SearchState | None = None) -> None:
         super().__init__(app)
@@ -310,10 +310,12 @@ class AgendaScreen(Screen):
         name = clean(entry.event["display_name"])
         return f"{clock:<11} {name}  " + "  ".join(t for t in extra if t and t not in name)
 
-    def resume(self):
+    def fetch(self):
         index = self.index
         self.reload()
         self.index = min(index, max(0, len(self.lines) - 1))
+
+    resume = fetch
 
     def prepare(self, height):
         self.height = height
@@ -598,6 +600,8 @@ class AgendaScreen(Screen):
             self._go(dt.date(year, number + 1, min(self.day.day, calendar.monthrange(year, number + 1)[1])))
         elif key.lower() == "v":
             self._go(self.app.locale.today())
+        elif key.lower() == "r":
+            self.choose_refresh()
         elif key.lower() == "w":
             self.day, self.week, self.hour_top = self._current_day(), not self.week, None
             self.reload()
@@ -611,7 +615,7 @@ class AgendaScreen(Screen):
             if day:
                 self._go(dt.datetime.strptime(day, SERVER_DATE).date())
         elif key == "F5":
-            self.reload()
+            self.refresh()
         elif key in ("F7", "/"):
             if self.search.ask(groups=False):
                 self.reload()

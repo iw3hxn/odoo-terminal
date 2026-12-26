@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ from ..arch import Node
 from ..i18n import tr
 from ..rpc import OdooError
 from ..values import clean, html_to_text
-from .dialogs import Choice, Message, Preview, Prompt, expand_path
+from .dialogs import Preview, expand_path
 
 if TYPE_CHECKING:
     from .app import App
@@ -173,7 +174,7 @@ class Actions:
             screen = ListScreen(self.app, action, dialog=dialog)
         screen.on_close = on_close
         if action.get("target") == "main":
-            self.app.home(silent=True)
+            self.app.home()
         self.app.push(screen)
 
     def switch(self, screen, mode: str) -> None:
@@ -314,7 +315,7 @@ class Actions:
         if not pdf and _is_text(content) or pdf and shutil.which("pdftotext"):
             text = _as_text(content, pdf)
         if text.strip(" \n─"):
-            choice = self.app.dialog(Preview(name, text, printer=printer))
+            choice = self.app.dialog(Preview(name, text, printer=printer, page=pdf))
         else:
             options = [("save", tr("Bewaren als bestand"))]
             if has_desktop() and not pdf:
@@ -389,7 +390,5 @@ def _as_text(content: bytes, pdf: bool) -> str:
         result = subprocess.run(["pdftotext", "-layout", "-", "-"], input=content, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise OdooError(tr("Rapport kan niet worden getoond: {exc}", exc=exc)) from exc
-    return result.stdout.decode("utf-8", "replace").replace("\f", "\n" + "─" * 60 + "\n")
-
-
-__all__ = ["Actions", "Choice", "Message", "Prompt"]
+    text = re.sub("[\u200b\u2060\ufeff]", "", result.stdout.decode("utf-8", "replace"))  # they take no room on paper
+    return text.replace("\f", "\n" + "─" * 60 + "\n")

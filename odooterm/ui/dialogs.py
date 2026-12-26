@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..i18n import month as month_name, Text, tr
+from ..preview import fit
 from ..values import SERVER_DATE, InputError, clean, clip, pad, width, wrap
 from .terminal import LineEdit, Terminal
 
@@ -367,7 +368,6 @@ class TextEditor(Dialog):
         self.title, self.readonly = title, readonly
         self.lines = text.split("\n")
         self.row = self.column = self.top = 0
-        self.original = text
         self.hint = tr("↑↓ PgUp/PgDn=Bladeren  Esc=Terug") if readonly else tr("F2=Klaar  Esc=Annuleren  ^K=Regel weg")
 
     def _layout(self, size: int) -> list[tuple[int, int, str]]:
@@ -469,18 +469,22 @@ class TextEditor(Dialog):
 
 
 class Preview(Dialog):
-    """A print preview as text, at its full width. Returns "save", "print" or None."""
+    """A print preview as text. Returns "save", "print" or None."""
 
-    def __init__(self, title: str, text: str, *, printer: bool = False) -> None:
+    def __init__(self, title: str, text: str, *, printer: bool = False, page: bool = False) -> None:
         super().__init__()
         self.title, self.printer = title, printer
-        self.lines = [line.expandtabs().rstrip() for line in text.strip("\n").split("\n")]
+        self.source = self.lines = [line.expandtabs().rstrip() for line in text.strip("\n").split("\n")]
+        self.page = page  #: a page of a report may lose empty space to fit on the screen
+        self.fitted = 0
         self.top = self.left = 0
         self.room, self.size = 1, 1
         self.hint = (tr("P=Afdrukken") + "  " if printer else "") + tr("S=Bewaren  ↑↓←→=Bladeren  Esc=Terug")
 
     def draw(self, term: Terminal) -> None:
         rows, columns = term.size
+        if self.page and self.fitted != columns:
+            self.lines, self.fitted = fit(self.source, columns - 4), columns
         longest = max(map(width, self.lines))
         y, x, self.room, self.size = self.frame(term, rows - 2, min(max(longest, 60), columns - 4))
         self.top = max(0, min(self.top, len(self.lines) - self.room))

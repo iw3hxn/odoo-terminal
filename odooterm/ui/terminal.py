@@ -170,14 +170,8 @@ class Terminal:
             return _ESCAPED[follow]
         return "ESC"
 
-    def suspend(self) -> None:
-        curses.def_prog_mode()
-        curses.endwin()
-
-    def resume(self) -> None:
-        curses.reset_prog_mode()
-        self.window.clear()
-        self.window.refresh()
+    def bell(self) -> None:
+        curses.beep()
 
 
 class LineEdit:

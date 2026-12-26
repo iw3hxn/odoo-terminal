@@ -127,6 +127,7 @@ class Session:
             opener.addheaders = [("User-Agent", f"odoo-term/{__version__}")]
         self._checked = False
         self._views: dict[str, dict] = {}
+        self._token = ""  #: for form requests, see ``_csrf``
         self.on_call = None  #: called right before every request
 
     def _open(self, request: urllib.request.Request, *, follow: bool = True):
@@ -145,7 +146,8 @@ class Session:
             if isinstance(exc.reason, ssl.SSLCertVerificationError):
                 raise ConnectionFailed(
                     tr("Het certificaat van {url} wordt niet vertrouwd: {verify_message}. Gebruikt uw "
-                       "bedrijf een eigen certificaat, start dan met SSL_CERT_FILE=/pad/naar/ca.pem.", url=self.url, verify_message=exc.reason.verify_message)) from exc
+                       "bedrijf een eigen certificaat, start dan met SSL_CERT_FILE=/pad/naar/ca.pem.",
+                       url=self.url, verify_message=exc.reason.verify_message)) from exc
             raise ConnectionFailed(tr("Geen verbinding met {url}: {reason}", url=self.url, reason=exc.reason)) from exc
         except (socket.timeout, TimeoutError) as exc:
             seconds = round(self.timeout)
@@ -285,8 +287,8 @@ class Session:
         if not target:
             alert = re.search(r'<p class="alert alert-danger"[^>]*>(.*?)</p>', page, re.S)
             reason = html.unescape(re.sub(r"<[^>]+>", "", alert.group(1))).strip() if alert else ""
-            raise AuthFailed(tr("Aanmelden mislukt: {reason}", reason=reason) if reason else tr("Aanmelden mislukt: controleer gebruiker en "
-                                                                              "wachtwoord."))
+            raise AuthFailed(tr("Aanmelden mislukt: {reason}", reason=reason) if reason else
+                             tr("Aanmelden mislukt: controleer gebruiker en wachtwoord."))
         return self._start(self.jsonrpc("/web/session/get_session_info", {}))
 
     def submit_totp(self, code: str) -> dict:
@@ -460,4 +462,6 @@ class Session:
 def _report_error(content: bytes) -> str:
     text = content.decode("utf-8", "replace")
     match = re.search(r'"message":\s*"((?:[^"\\]|\\.)*)"', text.replace("&#34;", '"').replace("&quot;", '"'))
-    return tr("Rapport mislukt: {reason}", reason=reason) if (reason := match and match.group(1)) else tr("Odoo kon het rapport niet maken.")
+    if match and match.group(1):
+        return tr("Rapport mislukt: {reason}", reason=match.group(1))
+    return tr("Odoo kon het rapport niet maken.")

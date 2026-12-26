@@ -34,6 +34,9 @@ class FakeTerminal(Terminal):
         self.columns, self.rows = columns, rows
         self.begin()
 
+    def bell(self):
+        self.bells = getattr(self, "bells", 0) + 1
+
     def set_theme(self, name):
         self.theme = name
 
